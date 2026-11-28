@@ -24,12 +24,14 @@ const TOKEN_TTL_MS = 50 * 60 * 1000;
 
 export type ApnsPayload = {
   aps: {
-    alert: { title: string; body: string };
+    alert?: { title: string; body: string };
     sound?: string;
     badge?: number;
     "thread-id"?: string;
     "interruption-level"?: "passive" | "active" | "time-sensitive";
     "relevance-score"?: number;
+    /** Live Activity push-to-start (Nov 28 2026): event, timestamp, attributes-type, attributes, content-state, stale-date. */
+    [liveActivityKey: string]: unknown;
   };
   [key: string]: unknown;
 };
@@ -89,13 +91,15 @@ export async function sendApns(opts: {
   payload: ApnsPayload;
   collapseId?: string;
   expiresInSeconds?: number;
+  /** "liveactivity" starts/updates a Live Activity; the topic must then be "<bundleId>.push-type.liveactivity". */
+  pushType?: "alert" | "liveactivity";
 }): Promise<ApnsResult> {
   const headers: Record<string, string> = {
     ":method": "POST",
     ":path": `/3/device/${opts.deviceToken}`,
     authorization: `bearer ${providerToken()}`,
     "apns-topic": opts.topic,
-    "apns-push-type": "alert",
+    "apns-push-type": opts.pushType ?? "alert",
     "apns-priority": "10",
     "apns-expiration": String(Math.floor(Date.now() / 1000) + (opts.expiresInSeconds ?? 24 * 3600)),
   };

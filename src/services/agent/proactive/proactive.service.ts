@@ -40,6 +40,8 @@ export type Preference = {
   weeklyReviewEnabled: boolean;
   watchOutsEnabled: boolean;
   planWeekEnabled: boolean;
+  /** The missed-meal card (Nov 28 2026). On by default. */
+  mealChecksEnabled: boolean;
   lastDailyCheckinAt: Date | null;
   lastWeeklyReviewAt: Date | null;
   lastPlanWeekAt: Date | null;
@@ -51,6 +53,7 @@ export const DEFAULT_PREFERENCE: Preference = {
   weeklyReviewEnabled: true,
   watchOutsEnabled: true,
   planWeekEnabled: true,
+  mealChecksEnabled: true,
   lastDailyCheckinAt: null,
   lastWeeklyReviewAt: null,
   lastPlanWeekAt: null,
@@ -59,7 +62,7 @@ export const DEFAULT_PREFERENCE: Preference = {
 export const getPreference = async (patientId: string): Promise<Preference> =>
   (await prisma.agentPreference.findUnique({ where: { patientId } })) ?? DEFAULT_PREFERENCE;
 
-export const setPreference = (patientId: string, patch: Partial<Pick<Preference, "proactiveEnabled" | "weeklyReviewEnabled" | "watchOutsEnabled" | "planWeekEnabled">>) =>
+export const setPreference = (patientId: string, patch: Partial<Pick<Preference, "proactiveEnabled" | "weeklyReviewEnabled" | "watchOutsEnabled" | "planWeekEnabled" | "mealChecksEnabled">>) =>
   prisma.agentPreference.upsert({ where: { patientId }, create: { patientId, ...patch }, update: patch });
 
 /** Logged anything in the last N days? Keeps jobs from nagging dormant accounts. */

@@ -14,6 +14,7 @@ export default class Routes {
   appRoutes() {
     this.app.post("/api/devices", verifyToken, api.register);
     this.app.get("/api/devices", verifyToken, api.devices);
+    this.app.post("/api/devices/live-activity", verifyToken, api.liveActivity);
     this.app.delete("/api/devices/:token", verifyToken, api.unregister);
     this.app.get("/api/notifications", verifyToken, api.list);
     this.app.post("/api/notifications/test", verifyToken, api.test);

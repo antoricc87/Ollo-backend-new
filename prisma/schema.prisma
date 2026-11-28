@@ -171,6 +171,7 @@ model Patient {
   findings             Finding[]             @relation("PatientFindings")
   nightlyVitals        NightlyVitals[]       @relation("PatientNightlyVitals")
   devices              Device[]
+  liveActivityTokens LiveActivityToken[]
   notifications        Notification[]
   preventivePlan       PreventivePlan?       @relation("PatientPreventivePlan")
   serviceBookings      ServiceBooking[]      @relation("PatientServiceBookings")
@@ -1309,11 +1310,32 @@ model Notification {
   sentAt           DateTime?
   apnsId           String?
   openedAt         DateTime?
+  /// Extra content a kind needs beyond title/body — a meal check carries { slot, favoriteId }.
+  data             Json?
   createdAt        DateTime  @default(now())
   updatedAt        DateTime  @updatedAt
 
   @@index([userId, createdAt])
   @@index([status, scheduledFor])
+}
+
+/// Live Activity push-to-start tokens (Nov 28 2026, meal-check card): one per
+/// app install and activity type. The server starts the lock-screen card with
+/// it — the card's buttons are visible at once, unlike a notification's.
+model LiveActivityToken {
+  id         String    @id @default(uuid())
+  userId     String
+  user       Patient   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  token      String    @unique // hex, from Activity<…>.pushToStartTokenUpdates
+  bundleId   String // the app; apns-topic is "<bundleId>.push-type.liveactivity"
+  apnsEnv    String    @default("production") // corrected on BadDeviceToken, like Device
+  activity   String    @default("VoiceLogAttributes") // the ActivityAttributes type the token starts
+  lastSeenAt DateTime  @default(now())
+  disabledAt DateTime?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+
+  @@index([userId])
 }
 
 /// Per-user switches for the agent's proactive runs. Absent row = defaults.
@@ -1326,6 +1348,7 @@ model AgentPreference {
   weeklyReviewEnabled Boolean   @default(true) // Monday morning plan review
   watchOutsEnabled    Boolean   @default(true) // event-driven nudges (new labs, BP)
   planWeekEnabled     Boolean   @default(true) // Sunday evening: Ollie lays out next week's training
+  mealChecksEnabled   Boolean   @default(true) // Nov 28 2026: "Breakfast? Your usual breakfast" card when a meal isn't logged (on by default, his ruling)
   lastDailyCheckinAt  DateTime?
   lastWeeklyReviewAt  DateTime?
   lastPlanWeekAt      DateTime?

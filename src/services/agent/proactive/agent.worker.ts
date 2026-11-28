@@ -7,6 +7,7 @@ import { runMorningTasksDue } from "./tasks";
 import { runDigestDue } from "../../notifications/digest";
 import { runCheckinsDue } from "../../encounter/followups.service";
 import { runBookingSweep } from "../../booking/booking.service";
+import { runMealChecksDue } from "../../notifications/mealCheck";
 require("dotenv").config();
 
 /**
@@ -31,12 +32,15 @@ if (process.env.NODE_ENV !== "development") {
       const checkins = await runCheckinsDue();
       // Holds lapse, reminders go out, results come back (P1b booking).
       const booking = await runBookingSweep().catch((e) => (console.error("booking sweep", e), null));
+      // Breakfast / lunch / dinner not logged → the lock-screen card (Nov 28 2026).
+      const meals = await runMealChecksDue().catch((e) => (console.error("meal checks", e), []));
       const digest = await runDigestDue();
       console.log(
         `agent tick: week wrap ${wrap.filter((r) => r.review).length} reviews, ${wrap.filter((r) => r.plan).length} plans, ${wrap.filter((r) => r.notified).length} pushed, ` +
           `tasks ${tasks.filter((t) => t.missed.ran).length}/${tasks.length} · signals scanned ${signals.scanned} · ${signals.episodesOpened} opened · ${signals.notified} notified · ` +
           `check-ins closed ${checkins.closed} asked ${checkins.asked} · ` +
           `bookings ${booking ? `${booking.reminded} reminded, ${booking.results} results` : "sweep failed"} · ` +
+          `meal checks ${meals.filter((m) => (m.sent ?? 0) > 0).length}/${meals.filter((m) => m.decision.due).length} · ` +
           `digests ${digest.filter((d) => d.pushed).length}/${digest.length}`
       );
       return { weekWrap: wrap.length, tasks: tasks.length, signals, checkins, digests: digest.length };

@@ -359,14 +359,14 @@ class AgentHandler {
     }
   }
 
-  /** Body: any of `{ proactiveEnabled, weeklyReviewEnabled, watchOutsEnabled, planWeekEnabled }`.
+  /** Body: any of `{ proactiveEnabled, weeklyReviewEnabled, watchOutsEnabled, planWeekEnabled, mealChecksEnabled }`.
    *  `dailyCheckinHour` is gone with the daily check-in (2026-09-25) — the
    *  column is still there but nothing reads it, so it is not writable either. */
   async updatePreferences(request: any, response: Response) {
     const { id } = request.user;
     const b = request.body ?? {};
     const patch: any = {};
-    for (const k of ["proactiveEnabled", "weeklyReviewEnabled", "watchOutsEnabled", "planWeekEnabled"]) if (typeof b[k] === "boolean") patch[k] = b[k];
+    for (const k of ["proactiveEnabled", "weeklyReviewEnabled", "watchOutsEnabled", "planWeekEnabled", "mealChecksEnabled"]) if (typeof b[k] === "boolean") patch[k] = b[k];
     if (!Object.keys(patch).length) return response.status(400).json(Util.error({}, "nothing to update"));
     try {
       return response.status(200).json(Util.success(await setPreference(id, patch), "Preferences updated"));

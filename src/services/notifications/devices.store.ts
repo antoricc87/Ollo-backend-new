@@ -43,3 +43,21 @@ export const activeDevices = (userId: string) => prisma.device.findMany({ where:
 export const disableDevice = (id: string) => prisma.device.update({ where: { id }, data: { disabledAt: new Date() } });
 
 export const setDeviceEnv = (id: string, apnsEnv: ApnsEnv) => prisma.device.update({ where: { id }, data: { apnsEnv } });
+
+/* ---------------- Live Activity push-to-start tokens (Nov 28 2026) ---------------- */
+
+/** The app sends its push-to-start token whenever iOS hands it a new one. A token moves with its phone to whoever is signed in. */
+export async function registerLiveActivityToken(userId: string, input: { token: string; bundleId: string; activity?: string }) {
+  const token = input.token.trim().toLowerCase();
+  const data = { userId, bundleId: input.bundleId, activity: input.activity ?? "VoiceLogAttributes", lastSeenAt: new Date(), disabledAt: null };
+  const existing = await prisma.liveActivityToken.findUnique({ where: { token } });
+  if (!existing) return prisma.liveActivityToken.create({ data: { token, apnsEnv: guessEnv(input.bundleId), ...data } });
+  return prisma.liveActivityToken.update({ where: { token }, data });
+}
+
+export const activeLiveActivityTokens = (userId: string, activity = "VoiceLogAttributes") =>
+  prisma.liveActivityToken.findMany({ where: { userId, activity, disabledAt: null }, orderBy: { lastSeenAt: "desc" } });
+
+export const disableLiveActivityToken = (id: string) => prisma.liveActivityToken.update({ where: { id }, data: { disabledAt: new Date() } });
+
+export const setLiveActivityTokenEnv = (id: string, apnsEnv: ApnsEnv) => prisma.liveActivityToken.update({ where: { id }, data: { apnsEnv } });

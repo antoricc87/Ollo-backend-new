@@ -3,7 +3,7 @@ import { z } from "zod";
 import moment from "moment-timezone";
 import prisma from "../../../utility/prismaClient";
 import Util from "../../../utils/response";
-import { registerDevice, unregisterDevice, activeDevices } from "../devices.store";
+import { registerDevice, unregisterDevice, activeDevices, registerLiveActivityToken } from "../devices.store";
 import { listNotifications, markOpened, sendNow } from "../notifications.service";
 import { apnsConfigured } from "../apns/client";
 
@@ -16,6 +16,12 @@ const RegisterBody = z.object({
   appVersion: z.string().max(40).nullish(),
   /** The phone's IANA zone. Sent on every launch so quiet hours and the 09:00 digest follow a person who travels (it was set once, at sign-up). */
   timeZone: z.string().max(64).nullish(),
+});
+
+const LiveActivityBody = z.object({
+  token: z.string().regex(/^[0-9a-fA-F]{32,400}$/, "Live Activity token must be hex"),
+  bundleId: z.string().min(3).max(120),
+  activity: z.enum(["VoiceLogAttributes"]).default("VoiceLogAttributes"),
 });
 
 const TestBody = z.object({
@@ -34,6 +40,16 @@ class NotificationsHandler {
     const d = await registerDevice(userId, device as { token: string; bundleId: string; platform?: string; appVersion?: string | null });
     if (timeZone && moment.tz.zone(timeZone)) await prisma.patient.updateMany({ where: { id: userId, NOT: { timeZone } }, data: { timeZone } }).catch(() => null);
     return response.status(200).json(Util.success({ id: d.id, apnsEnv: d.apnsEnv, bundleId: d.bundleId }, "Device registered"));
+  };
+
+  /** The phone's Live Activity push-to-start token — lets the server put the meal-check card on the lock screen. */
+  liveActivity = async (request: any, response: Response) => {
+    const userId = request.user?.id;
+    if (!userId) return response.status(401).json(Util.error({}, "Unauthorized"));
+    const parsed = LiveActivityBody.safeParse(request.body);
+    if (!parsed.success) return response.status(400).json(Util.error(parsed.error.flatten(), "Invalid token"));
+    const t = await registerLiveActivityToken(userId, parsed.data as { token: string; bundleId: string; activity: string });
+    return response.status(200).json(Util.success({ id: t.id, apnsEnv: t.apnsEnv }, "Live Activity token registered"));
   };
 
   unregister = async (request: any, response: Response) => {

@@ -150,6 +150,8 @@ export async function voiceTurn(input: { patientId: string; threadId: string; te
   // An emergency answer is read in full; everything else is kept short.
   const limit = r.safety && r.safety.outcome === "red_flag" ? 700 : SPOKEN_MAX_CHARS;
   let text = spoken(r.done.text, limit);
-  if (proposal && !text.endsWith("?")) text = `${text} Save it?`;
+  // Nov 27 2026: a saved meal came back with "Logged … Save it?" — the turn can return a
+  // leftover proposal beside the saved card. Saved means nothing is waiting for a yes.
+  if (proposal && !saved && !text.endsWith("?")) text = `${text} Save it?`;
   return { threadId: input.threadId, text, saved, proposal };
 }

@@ -2,8 +2,9 @@ import moment from "moment-timezone";
 import prisma from "../../utility/prismaClient";
 import { safeTz } from "../agent/memory/dates";
 import { AGENT_KINDS, classOf, decideDelivery, isAgentKind, sendTimeFor, type DeliveryMode, type PushClass } from "./gate";
-import { apnsConfigured, sendApns, type ApnsEnv, type ApnsResult } from "./apns/client";
-import { activeDevices, disableDevice, setDeviceEnv } from "./devices.store";
+import { apnsConfigured, sendApns, type ApnsEnv, type ApnsPayload, type ApnsResult } from "./apns/client";
+import { activeDevices, activeLiveActivityTokens, disableDevice, disableLiveActivityToken, setDeviceEnv, setLiveActivityTokenEnv } from "./devices.store";
+import { MEAL_CHECK_KIND, mealCheckStartPayload, type MealCheckData } from "./mealCheck.content";
 
 /**
  * The notification outbox (docs/notifications-plan.md §3).
@@ -38,6 +39,8 @@ export type QueueInput = {
    * Default `now`. Ignored for every other kind.
    */
   mode?: DeliveryMode;
+  /** Extra content for kinds that need it (a meal check: { slot, favoriteId }). */
+  data?: Record<string, unknown> | null;
 };
 
 export type NotificationRow = Awaited<ReturnType<typeof prisma.notification.create>>;
@@ -98,6 +101,7 @@ export async function queueNotification(input: QueueInput): Promise<Notification
       dedupeKey: input.dedupeKey ?? null,
       status,
       suppressedReason,
+      ...(input.data ? { data: input.data as object } : {}),
     },
   });
 }
@@ -128,21 +132,24 @@ const payloadFor = (n: { id: string; kind: string; title: string; body: string; 
 
 const otherEnv = (e: string): ApnsEnv => (e === "sandbox" ? "production" : "sandbox");
 
-type Attempt = { deviceToken: string; topic: string; payload: ReturnType<typeof payloadFor>; collapseId?: string };
+type Attempt = { deviceToken: string; topic: string; payload: ApnsPayload; collapseId?: string; pushType?: "alert" | "liveactivity"; expiresInSeconds?: number };
+type TokenHooks = { flipped: (env: ApnsEnv) => Promise<unknown>; dead: () => Promise<unknown> };
+const deviceHooks = (id: string): TokenHooks => ({ flipped: (env) => setDeviceEnv(id, env), dead: () => disableDevice(id) });
+const liveActivityHooks = (id: string): TokenHooks => ({ flipped: (env) => setLiveActivityTokenEnv(id, env), dead: () => disableLiveActivityToken(id) });
 
-/** One device: send, flip environment once on BadDeviceToken, disable on a dead token. */
-async function attempt(deviceId: string, env: ApnsEnv, base: Attempt): Promise<ApnsResult> {
+/** One token: send, flip environment once on BadDeviceToken, disable on a dead token. */
+async function attempt(hooks: TokenHooks, env: ApnsEnv, base: Attempt): Promise<ApnsResult> {
   try {
     const first = await sender({ env, ...base });
     if (first.ok) return first;
     if (first.wrongEnv) {
       const flipped = otherEnv(env);
       const retry = await sender({ env: flipped, ...base });
-      if (retry.ok) await setDeviceEnv(deviceId, flipped);
-      else if (retry.wrongEnv) await disableDevice(deviceId); // bad on both: the token is garbage
+      if (retry.ok) await hooks.flipped(flipped);
+      else if (retry.wrongEnv) await hooks.dead(); // bad on both: the token is garbage
       return retry;
     }
-    if (first.unregistered) await disableDevice(deviceId);
+    if (first.unregistered) await hooks.dead();
     return first;
   } catch (e) {
     return { ok: false, status: 0, reason: (e as Error).message, unregistered: false, wrongEnv: false };
@@ -160,6 +167,7 @@ export async function deliver(n: NotificationRow): Promise<{ sent: number; faile
     await prisma.notification.update({ where: { id: n.id }, data: { status: "failed", suppressedReason: "no_transport", error: "APNs not configured" } });
     return { sent: 0, failed: 0 };
   }
+  if (n.kind === MEAL_CHECK_KIND) return deliverMealCheck(n);
   const devices = await activeDevices(n.userId);
   if (devices.length === 0) {
     await prisma.notification.update({ where: { id: n.id }, data: { status: "suppressed", suppressedReason: "no_device" } });
@@ -171,13 +179,56 @@ export async function deliver(n: NotificationRow): Promise<{ sent: number; faile
   const errors: string[] = [];
   for (const d of devices) {
     const base = { deviceToken: d.token, topic: d.bundleId, payload: payloadFor(n), collapseId: n.dedupeKey ?? undefined };
-    const r = await attempt(d.id, d.apnsEnv as ApnsEnv, base);
+    const r = await attempt(deviceHooks(d.id), d.apnsEnv as ApnsEnv, base);
     if (r.ok) {
       sent += 1;
       apnsId = apnsId ?? r.apnsId ?? null;
     } else {
       failed += 1;
       errors.push(`${d.bundleId}/${d.apnsEnv}: ${r.status} ${r.reason}`);
+    }
+  }
+  await prisma.notification.update({
+    where: { id: n.id },
+    data: sent > 0 ? { status: "sent", sentAt: new Date(), apnsId, error: errors.length ? errors.join("; ") : null } : { status: "failed", error: errors.join("; ") || "no delivery" },
+  });
+  return { sent, failed };
+}
+
+/**
+ * The meal-check card (Nov 28 2026): not a notification but a Live Activity
+ * the server starts on the lock screen ("push to start"), so its two buttons
+ * show without a long press and "Something else" may start the microphone.
+ * Only phones that sent a push-to-start token get one — there is no plain
+ * notification fallback (an app without the card would get three bare
+ * "Breakfast?" pushes a day).
+ */
+async function deliverMealCheck(n: NotificationRow): Promise<{ sent: number; failed: number }> {
+  const tokens = await activeLiveActivityTokens(n.userId);
+  if (tokens.length === 0) {
+    await prisma.notification.update({ where: { id: n.id }, data: { status: "suppressed", suppressedReason: "no_live_activity_token" } });
+    return { sent: 0, failed: 0 };
+  }
+  const payload = mealCheckStartPayload({ title: n.title, body: n.body, data: (n.data ?? {}) as MealCheckData });
+  let sent = 0;
+  let failed = 0;
+  let apnsId: string | null = null;
+  const errors: string[] = [];
+  for (const t of tokens) {
+    const r = await attempt(liveActivityHooks(t.id), t.apnsEnv as ApnsEnv, {
+      deviceToken: t.token,
+      topic: `${t.bundleId}.push-type.liveactivity`,
+      payload,
+      pushType: "liveactivity",
+      // A breakfast card arriving at lunch is worse than none.
+      expiresInSeconds: 30 * 60,
+    });
+    if (r.ok) {
+      sent += 1;
+      apnsId = apnsId ?? r.apnsId ?? null;
+    } else {
+      failed += 1;
+      errors.push(`${t.bundleId}/${t.apnsEnv}: ${r.status} ${r.reason}`);
     }
   }
   await prisma.notification.update({
