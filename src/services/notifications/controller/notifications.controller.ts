@@ -6,6 +6,7 @@ import Util from "../../../utils/response";
 import { registerDevice, unregisterDevice, activeDevices, registerLiveActivityToken } from "../devices.store";
 import { listNotifications, markOpened, sendNow } from "../notifications.service";
 import { apnsConfigured } from "../apns/client";
+import { registerCard } from "../mealCheck";
 
 /** Devices and notifications — patient-scoped; identity from the token only. */
 
@@ -22,6 +23,11 @@ const LiveActivityBody = z.object({
   token: z.string().regex(/^[0-9a-fA-F]{32,400}$/, "Live Activity token must be hex"),
   bundleId: z.string().min(3).max(120),
   activity: z.enum(["VoiceLogAttributes"]).default("VoiceLogAttributes"),
+});
+
+const CardBody = z.object({
+  token: z.string().regex(/^[0-9a-fA-F]{32,400}$/, "Live Activity token must be hex"),
+  bundleId: z.string().min(3).max(120),
 });
 
 const TestBody = z.object({
@@ -50,6 +56,17 @@ class NotificationsHandler {
     if (!parsed.success) return response.status(400).json(Util.error(parsed.error.flatten(), "Invalid token"));
     const t = await registerLiveActivityToken(userId, parsed.data as { token: string; bundleId: string; activity: string });
     return response.status(200).json(Util.success({ id: t.id, apnsEnv: t.apnsEnv }, "Live Activity token registered"));
+  };
+
+  /** A meal-check card on the phone reports its own update token (body: token, bundleId) so the server can close it. */
+  card = async (request: any, response: Response) => {
+    const userId = request.user?.id;
+    if (!userId) return response.status(401).json(Util.error({}, "Unauthorized"));
+    const parsed = CardBody.safeParse(request.body);
+    if (!parsed.success) return response.status(400).json(Util.error(parsed.error.flatten(), "Invalid token"));
+    const c = await registerCard(userId, String(request.params.id ?? ""), parsed.data as { token: string; bundleId: string });
+    if (!c) return response.status(404).json(Util.error({}, "No such meal check"));
+    return response.status(200).json(Util.success({ id: c.id }, "Card registered"));
   };
 
   unregister = async (request: any, response: Response) => {

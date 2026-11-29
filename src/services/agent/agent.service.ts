@@ -15,7 +15,7 @@ import { checkOutput, factsFallback, rewriteUnsafe, SAFE_FALLBACK, SafetyOutcome
 import { trimFlagged, TRIM_NOTE } from "./safety/trim";
 import { regionFromTimeZone } from "./safety/policy";
 import { registry } from "./tools";
-import { Card, cardRoleOf, ToolContext } from "./tools/registry";
+import { Answering, Card, cardRoleOf, ToolContext } from "./tools/registry";
 import { makeSubjectResolver } from "./tools/subject";
 import { checkinModeFor, CheckinMode } from "../encounter/domain/mode";
 import encounterService, { CheckinThreadView } from "../encounter/model/encounter.model";
@@ -56,6 +56,8 @@ export type TurnInput = {
   signal?: AbortSignal;
   /** "voice": the person spoke through Siri and will hear the reply — short, plain, no cards (voice.ts). */
   channel?: "app" | "voice";
+  /** The question from Ollo this message answers (registry.ts `Answering`). */
+  answering?: Answering | null;
 };
 
 /**
@@ -180,7 +182,7 @@ export async function* runTurn(input: TurnInput): AsyncGenerator<AgentEvent> {
     return;
   }
 
-  yield* runLoop({ patientId, threadId, client: input.client ?? null, safetyContext: message, signal: input.signal, channel: input.channel });
+  yield* runLoop({ patientId, threadId, client: input.client ?? null, safetyContext: message, signal: input.signal, channel: input.channel, answering: input.answering ?? null });
 }
 
 export async function* runProactive(input: ProactiveInput): AsyncGenerator<AgentEvent> {
@@ -215,6 +217,7 @@ async function* runLoop(p: {
   proactive?: ProactiveKind;
   signal?: AbortSignal;
   channel?: TurnInput["channel"];
+  answering?: Answering | null;
 }): AsyncGenerator<AgentEvent> {
   const llm: LLMClient = getLLM();
   const { patientId, threadId } = p;
@@ -248,7 +251,7 @@ async function* runLoop(p: {
   const replyItAnswers = lastUser ? [...window.messages].slice(0, window.messages.indexOf(lastUser)).reverse().find((m: any) => m.role === "ASSISTANT" && m.content)?.content ?? null : null;
   const routed: RouteResult = p.proactive || !lastUser
     ? { packs: [...PACK_KEYS], reason: "forced", ms: 0 }
-    : await pickPacks({ message: lastUser.content, previousReply: replyItAnswers, always: checkin || mode.paused || mode.assessedConditions?.length ? ["symptoms"] : [] });
+    : await pickPacks({ message: lastUser.content, previousReply: replyItAnswers, always: [...(checkin || mode.paused || mode.assessedConditions?.length ? (["symptoms"] as PackKey[]) : []), ...(p.answering?.kind === "meal_check" ? (["food"] as PackKey[]) : [])] });
   const packs = new Set<PackKey>(routed.packs);
   const toolSpecs = () => registry.specs(toolsForPacks([...packs]));
   const system = buildSystemPrompt({
@@ -257,6 +260,7 @@ async function* runLoop(p: {
     threadSummary: window.summary,
     proactive: p.proactive ?? null,
     voice: p.channel === "voice",
+    answering: p.answering ?? null,
     checkin,
     paused: pausedView ? { about: pausedView.about, covered: pausedView.progress.covered, total: pausedView.progress.total } : null,
     assessedConditions: mode.assessedConditions,
@@ -287,6 +291,7 @@ async function* runLoop(p: {
     // Their messages only: bracketed rows are the loop's own nudges and confirmations.
     userWords: window.messages.filter((m: any) => m.role === "USER" && typeof m.content === "string" && !m.content.startsWith("[")).slice(-3).map((m: any) => m.content.slice(0, 1500)),
     proactive: !!p.proactive,
+    answering: p.answering ?? null,
   };
 
   const cards: Card[] = [];

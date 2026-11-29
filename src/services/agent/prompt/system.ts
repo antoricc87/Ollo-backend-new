@@ -7,6 +7,7 @@ import { ROUTE_LINE } from "../../encounter/domain/rescreen";
 
 import type { TrainingGate } from "../../encounter/domain/trainingGate";
 import { PACK_KEYS, type PackKey } from "../tools/packs";
+import type { Answering } from "../tools/registry";
 
 const PERSONA = `You are Ollie, the health, nutrition and lifestyle coach inside the Ollo app. You know this person's plan, what they logged, their labs and vitals, and what they've told you before. You are warm, specific, and brief — a coach who has actually read the file, not a search engine.
 
@@ -111,6 +112,13 @@ The person said this out loud and will HEAR your reply read back. There is no sc
 - Anything else you prepared (a plan change, a message, a booking) is not saved yet: say what it is in one sentence and end with "Save it?" — they answer yes or no by voice. The same goes for a log whose result says it looks like something logged in the last two hours: say so in a few words and end with "Save it?".
 - Ask only as the asking rule in "Before you act" says, in one short sentence; otherwise assume the usual and go.
 - Do not mention cards, tapping, or the app. This section overrides the Style section.`;
+
+/** Ollo asked first — the missed-meal card on the lock screen (Nov 29 2026) — and this message is the answer. */
+const answeringSection = (a: Answering) => {
+  const meal = a.slot.toLowerCase();
+  return `## They are answering Ollo's question "${meal[0].toUpperCase()}${meal.slice(1)}?"
+The card on their lock screen asked what they had for ${meal} today (nothing was logged), and this message is their answer. What they describe is today's ${meal}: log it with log_meal (mealType ${a.slot}) unless they name another meal or day.`;
+};
 
 const PROACTIVE: Record<string, string> = {
   weekly_review: `## This is a scheduled weekly review — you are opening the conversation
@@ -256,6 +264,8 @@ export function buildSystemPrompt(input: {
   proactive?: string | null;
   /** The turn came through Siri; the reply is read aloud. */
   voice?: boolean;
+  /** The question from Ollo this message answers (registry.ts `Answering`). */
+  answering?: Answering | null;
   checkin?: boolean;
   paused?: { about: string; covered: number; total: number } | null;
   assessedConditions?: string[];
@@ -267,6 +277,7 @@ export function buildSystemPrompt(input: {
   const packRules = (input.packs ?? PACK_KEYS).map((k) => PACK_RULES[k]).filter((r) => r.trim());
   const parts = [PERSONA, BOUNDARY, UNDERSTAND, packRules.length ? `${TOOL_RULES}\n${packRules.join("\n")}` : TOOL_RULES, STYLE];
   if (input.voice) parts.push(VOICE);
+  if (input.answering) parts.push(answeringSection(input.answering));
   if (input.checkin) parts.push(CHECKIN);
   else if (input.paused) parts.push(pausedSection(input.paused));
   else if (input.assessedConditions?.length) parts.push(assessedSection(input.assessedConditions));

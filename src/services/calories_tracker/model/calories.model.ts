@@ -509,6 +509,11 @@ class CaloriesService {
           })
         );
 
+        // A meal-check card still asking about this meal goes away (Nov 29 2026). Lazy import: no cycle.
+        void import("../../notifications/mealCheck")
+          .then((m) => m.closeCardsForLoggedMeals(userId, entries.map((e: any) => e.mealType), date, timeZone))
+          .catch((e) => console.warn("[meal-check] close after log failed", (e as Error).message));
+
         const totalCalories = entries.reduce(
           (acc: number, entry: any) => acc + entry.calories,
           0

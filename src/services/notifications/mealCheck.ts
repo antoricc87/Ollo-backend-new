@@ -3,8 +3,9 @@ import prisma from "../../utility/prismaClient";
 import { safeTz } from "../agent/memory/dates";
 import { getPreference } from "../agent/proactive/proactive.service";
 import { inQuietHours } from "./gate";
-import { sendNow } from "./notifications.service";
-import { MEAL_CHECK_ACTIVE_DAYS, MEAL_CHECK_ACTIVITY, MEAL_CHECK_KIND, decideMealCheck, mealCheckContent, slotDueAt, type MealCheckDecision } from "./mealCheck.content";
+import { endLiveActivityCard, sendNow } from "./notifications.service";
+import { guessEnv } from "./devices.store";
+import { MEAL_CHECK_ACTIVE_DAYS, MEAL_CHECK_ACTIVITY, MEAL_CHECK_KIND, MEAL_CHECK_STALE_SECONDS, decideMealCheck, mealCheckContent, mealCheckEndPayload, slotDueAt, type CardCloseReason, type MealCheckDecision } from "./mealCheck.content";
 
 /**
  * The meal-check runner, called by the hourly agent tick (Nov 28 2026). See
@@ -37,6 +38,8 @@ export async function runMealCheckFor(patient: { id: string; timeZone: string | 
     loggedSlots: await loggedSlotsToday(patient.id, tz, now),
   });
   if (!decision.due) return { patientId: patient.id, decision };
+  // One card at a time: an unanswered earlier card leaves when the next meal's comes.
+  await closeCards({ userId: patient.id }, "next_meal");
   const content = mealCheckContent(decision.slot, await usualFor(patient.id, decision.slot));
   const r = await sendNow({
     userId: patient.id,
@@ -52,6 +55,8 @@ export async function runMealCheckFor(patient: { id: string; timeZone: string | 
 
 /** Everyone whose phone can show the card and who logged food lately. */
 export async function runMealChecksDue(now = new Date()): Promise<MealCheckOutcome[]> {
+  // Unanswered for two hours: off the lock screen (everyone, not just this hour's).
+  await closeCards({ createdAt: { lt: new Date(now.getTime() - MEAL_CHECK_STALE_SECONDS * 1000) } }, "stale").catch((e) => console.warn("[meal-check] stale close failed", (e as Error).message));
   const since = moment(now).subtract(MEAL_CHECK_ACTIVE_DAYS, "days").format("YYYY-MM-DD");
   const withCard = await prisma.patient.findMany({
     where: { subAccountOf: null, liveActivityTokens: { some: { disabledAt: null, activity: MEAL_CHECK_ACTIVITY } } },
@@ -73,4 +78,54 @@ export async function runMealChecksDue(now = new Date()): Promise<MealCheckOutco
     out.push(await runMealCheckFor(p, now).catch((e): MealCheckOutcome => ({ patientId: p.id, decision: { due: false, reason: `error: ${(e as Error).message}` } })));
   }
   return out;
+}
+
+/* ------------------------- the card on each phone ------------------------- */
+
+/**
+ * The phone reports the update token of a card the server started (the card
+ * carries the meal check's id as `checkId`). Only the owner's own meal check.
+ */
+export async function registerCard(userId: string, checkId: string, input: { token: string; bundleId: string }) {
+  const check = await prisma.notification.findFirst({ where: { id: checkId, userId, kind: MEAL_CHECK_KIND }, select: { id: true } });
+  if (!check) return null;
+  const token = input.token.trim().toLowerCase();
+  return prisma.liveActivityCard.upsert({
+    where: { token },
+    create: { notificationId: check.id, userId, token, bundleId: input.bundleId, apnsEnv: guessEnv(input.bundleId) },
+    update: { notificationId: check.id, userId, bundleId: input.bundleId, endedAt: null },
+  });
+}
+
+/** Close every open card matching `where` (one end push each). Returns how many were closed. */
+export async function closeCards(where: { userId?: string; createdAt?: { lt: Date }; slots?: string[] }, reason: CardCloseReason): Promise<number> {
+  const open = await prisma.liveActivityCard.findMany({
+    where: {
+      endedAt: null,
+      ...(where.userId ? { userId: where.userId } : {}),
+      ...(where.createdAt ? { createdAt: where.createdAt } : {}),
+      ...(where.slots ? { notification: { OR: where.slots.map((slot) => ({ data: { path: ["slot"], equals: slot } })) } } : {}),
+    },
+    take: 500,
+  });
+  let closed = 0;
+  for (const card of open) {
+    const r = await endLiveActivityCard(card, mealCheckEndPayload(reason));
+    if (r.ok) closed += 1;
+    else console.warn(`[meal-check] close ${card.id} (${reason}) failed: ${r.status} ${r.reason}`);
+  }
+  return closed;
+}
+
+/**
+ * A meal got logged — in the app, through Ollie, from the widget, or with the
+ * card's own buttons: today's card for that meal goes away. Called by
+ * CaloriesService.createFoodEntry, the one place food entries are written.
+ */
+export async function closeCardsForLoggedMeals(userId: string, mealTypes: (string | null | undefined)[], date: unknown, timeZone: string | null | undefined): Promise<number> {
+  const tz = safeTz(timeZone ?? null);
+  if (moment(date as any).tz(tz).format("YYYY-MM-DD") !== moment().tz(tz).format("YYYY-MM-DD")) return 0;
+  const slots = [...new Set(mealTypes.map((m) => (m ?? "").toUpperCase()).filter((m) => m === "BREAKFAST" || m === "LUNCH" || m === "DINNER"))];
+  if (!slots.length) return 0;
+  return closeCards({ userId, slots }, "logged");
 }

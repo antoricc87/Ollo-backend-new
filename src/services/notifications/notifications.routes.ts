@@ -19,6 +19,7 @@ export default class Routes {
     this.app.get("/api/notifications", verifyToken, api.list);
     this.app.post("/api/notifications/test", verifyToken, api.test);
     this.app.post("/api/notifications/:id/opened", verifyToken, api.opened);
+    this.app.post("/api/notifications/:id/live-activity", verifyToken, api.card);
   }
 
   routesConfig() {

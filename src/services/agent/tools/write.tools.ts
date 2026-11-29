@@ -194,13 +194,17 @@ export const heldBackQuestion = (held: { name: string; whenSaid: string }[]) => 
   resumeWith: "call log_meal again for those meals only, with `date` set and the same description.",
 });
 
+/** The meal the lock-screen card asked about, when this turn answers it and the log is for today (a hint: a named meal still wins). */
+const answeredSlot = (ctx: ToolContext, input: LogMealInput) =>
+  ctx.answering?.kind === "meal_check" && (!input.date || input.date === ctx.today) ? ctx.answering.slot : undefined;
+
 /** Analyse, date, de-duplicate and fill — shared by run and the no-preview commit path. */
 async function prepareMeals(ctx: ToolContext, input: LogMealInput, subjectId: string) {
   const text = input.description?.trim() ?? "";
   const fillDays = input.fill ? fillDates(input.fill.from, input.fill.to, ctx.today) : [];
   const [analysis, usual, saved] = await Promise.all([
     text.length >= 3
-      ? analyzeNarration(text, { patientId: subjectId, today: ctx.today, timeZone: ctx.timeZone, mealTypeHint: input.mealType, dateOverride: input.date })
+      ? analyzeNarration(text, { patientId: subjectId, today: ctx.today, timeZone: ctx.timeZone, mealTypeHint: input.mealType ?? answeredSlot(ctx, input), dateOverride: input.date })
       : Promise.resolve({ meals: [] as BatchMeal[], heldBack: [], model: "", segments: 0 }),
     input.fill
       ? analyzeUsualDays(

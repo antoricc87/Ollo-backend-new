@@ -2,7 +2,7 @@ import prisma from "../../utility/prismaClient";
 import threadStore from "./memory/thread.store";
 import { runTurnCollect } from "./agent.service";
 import type { ClientContext } from "./context/snapshot";
-import type { Card } from "./tools/registry";
+import type { Answering, Card } from "./tools/registry";
 import proposalStore from "./memory/proposals.store";
 import { UNDO_WINDOW_HOURS } from "./tools/undo.tools";
 
@@ -141,9 +141,9 @@ export function pendingProposal(cards: Card[]): VoiceReply["proposal"] {
 }
 
 /** One hands-free turn on `threadId` (from `voiceThread`). */
-export async function voiceTurn(input: { patientId: string; threadId: string; text: string; client: ClientContext | null; signal?: AbortSignal }): Promise<VoiceReply | { error: string }> {
+export async function voiceTurn(input: { patientId: string; threadId: string; text: string; client: ClientContext | null; signal?: AbortSignal; answering?: Answering | null }): Promise<VoiceReply | { error: string }> {
   if (isUndo(input.text)) return voiceUndo(input.patientId, input.threadId);
-  const r = await runTurnCollect({ patientId: input.patientId, threadId: input.threadId, message: input.text, client: input.client, signal: input.signal, channel: "voice" });
+  const r = await runTurnCollect({ patientId: input.patientId, threadId: input.threadId, message: input.text, client: input.client, signal: input.signal, channel: "voice", answering: input.answering ?? null });
   if (!r.done) return { error: r.error ?? "Something went wrong" };
   const proposal = pendingProposal(r.done.cards);
   const saved = r.done.cards.some((c) => c.type === "meal_logged" || c.type === "workout_logged");

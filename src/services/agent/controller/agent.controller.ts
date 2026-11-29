@@ -17,6 +17,7 @@ import { z } from "zod";
 import { WatchWorkoutSummary } from "../../workouts/domain/workout.schema";
 import encounterService from "../../encounter/model/encounter.model";
 import { DICTATION_HINTS, voiceThread, voiceTurn } from "../voice";
+import { parseAnswering } from "../tools/registry";
 
 const MAX_MESSAGE_CHARS = 4000;
 
@@ -409,7 +410,8 @@ class AgentHandler {
   /* -------------------------------- voice ------------------------------ */
   /**
    * One hands-free turn (Siri, the watch — see ../voice.ts). Body: `{ text,
-   * client? }`, or `{ audio }` (a base64 m4a data URL, transcribed first with
+   * client?, answering? }` (answering: the question from Ollo it answers, e.g.
+   * `{ kind: "meal_check", slot: "LUNCH" }` from the lock-screen card), or `{ audio }` (a base64 m4a data URL, transcribed first with
    * the default hints; `heard` in the reply is the transcript).
    * Reply: `{ threadId, heard?, text, saved, proposal }` — `text` is what is read out;
    * `proposal` (id, title, summary) is something Ollie prepared that the
@@ -442,7 +444,7 @@ class AgentHandler {
     }
     const turn = liveTurns.start(id, body.turnId, threadId);
     try {
-      const r = await voiceTurn({ patientId: id, threadId, text, client, signal: turn.signal });
+      const r = await voiceTurn({ patientId: id, threadId, text, client, signal: turn.signal, answering: parseAnswering(body.answering) });
       if ("error" in r) return response.status(502).json(Util.error({ threadId }, r.error));
       return response.status(200).json(Util.success({ ...r, heard: body.audio ? text : undefined }, "Reply"));
     } catch (error) {

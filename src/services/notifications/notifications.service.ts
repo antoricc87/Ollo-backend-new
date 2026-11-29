@@ -209,7 +209,7 @@ async function deliverMealCheck(n: NotificationRow): Promise<{ sent: number; fai
     await prisma.notification.update({ where: { id: n.id }, data: { status: "suppressed", suppressedReason: "no_live_activity_token" } });
     return { sent: 0, failed: 0 };
   }
-  const payload = mealCheckStartPayload({ title: n.title, body: n.body, data: (n.data ?? {}) as MealCheckData });
+  const payload = mealCheckStartPayload({ id: n.id, title: n.title, body: n.body, data: (n.data ?? {}) as MealCheckData });
   let sent = 0;
   let failed = 0;
   let apnsId: string | null = null;
@@ -236,6 +236,22 @@ async function deliverMealCheck(n: NotificationRow): Promise<{ sent: number; fai
     data: sent > 0 ? { status: "sent", sentAt: new Date(), apnsId, error: errors.length ? errors.join("; ") : null } : { status: "failed", error: errors.join("; ") || "no delivery" },
   });
   return { sent, failed };
+}
+
+/**
+ * Close one meal-check card on one phone (APNs Live Activity "end" to the
+ * card's own update token). A token APNs no longer knows means the card is
+ * gone already — marked ended either way.
+ */
+export async function endLiveActivityCard(card: { id: string; token: string; bundleId: string; apnsEnv: string }, payload: ApnsPayload): Promise<ApnsResult> {
+  const ended = () => prisma.liveActivityCard.update({ where: { id: card.id }, data: { endedAt: new Date() } });
+  const r = await attempt(
+    { flipped: (env) => prisma.liveActivityCard.update({ where: { id: card.id }, data: { apnsEnv: env } }), dead: ended },
+    card.apnsEnv as ApnsEnv,
+    { deviceToken: card.token, topic: `${card.bundleId}.push-type.liveactivity`, payload, pushType: "liveactivity", expiresInSeconds: 3600 },
+  );
+  if (r.ok) await ended();
+  return r;
 }
 
 /** The sweep: deliver every queued row whose time has come. Oldest first, bounded per run. */

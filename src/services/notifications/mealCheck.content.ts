@@ -30,7 +30,7 @@ export const MEAL_CHECK_HOURS: { slot: MealSlot; hour: number }[] = [
   { slot: "DINNER", hour: 20 },
 ];
 
-/** How long the card stays fresh on the lock screen. */
+/** How long the card stays fresh on the lock screen; the hourly tick closes it after this. */
 export const MEAL_CHECK_STALE_SECONDS = 2 * 3600;
 
 /** Only people who logged food at least once in this many days get checks — the card helps someone who logs and forgets, not someone who never started. */
@@ -78,7 +78,7 @@ export const mealCheckContent = (slot: MealSlot, usual: { id: string } | null) =
  * optional fields may be absent). The alert makes it arrive like a
  * notification (sound, screen lights) the first time.
  */
-export const mealCheckStartPayload = (n: { title: string; body: string; data: MealCheckData }, nowSeconds = Math.floor(Date.now() / 1000)): ApnsPayload => ({
+export const mealCheckStartPayload = (n: { id?: string; title: string; body: string; data: MealCheckData }, nowSeconds = Math.floor(Date.now() / 1000)): ApnsPayload => ({
   aps: {
     timestamp: nowSeconds,
     event: "start",
@@ -87,10 +87,25 @@ export const mealCheckStartPayload = (n: { title: string; body: string; data: Me
       source: "meal check",
       ...(n.data.slot ? { meal: n.data.slot } : {}),
       ...(n.data.favoriteId ? { favoriteId: n.data.favoriteId } : {}),
+      // The phone sends the card's own update token back under this id, so the server can close it.
+      ...(n.id ? { checkId: n.id } : {}),
     },
     "content-state": { phase: "ask", title: n.title, detail: n.body },
     "stale-date": nowSeconds + MEAL_CHECK_STALE_SECONDS,
     alert: { title: n.title, body: n.body },
     sound: "default",
+  },
+});
+
+/** Why the server closes a card — the card's last line, if it is seen at all (it is dismissed at once). */
+export type CardCloseReason = "logged" | "next_meal" | "stale";
+
+/** APNs Live Activity "end": the card leaves the lock screen now. */
+export const mealCheckEndPayload = (reason: CardCloseReason, nowSeconds = Math.floor(Date.now() / 1000)): ApnsPayload => ({
+  aps: {
+    timestamp: nowSeconds,
+    event: "end",
+    "content-state": { phase: "done", detail: reason === "logged" ? "Logged" : "No answer" },
+    "dismissal-date": nowSeconds,
   },
 });

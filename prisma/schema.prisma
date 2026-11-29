@@ -171,7 +171,7 @@ model Patient {
   findings             Finding[]             @relation("PatientFindings")
   nightlyVitals        NightlyVitals[]       @relation("PatientNightlyVitals")
   devices              Device[]
-  liveActivityTokens LiveActivityToken[]
+  liveActivityTokens   LiveActivityToken[]
   notifications        Notification[]
   preventivePlan       PreventivePlan?       @relation("PatientPreventivePlan")
   serviceBookings      ServiceBooking[]      @relation("PatientServiceBookings")
@@ -1294,17 +1294,17 @@ model Device {
 /// talks to APNs directly. `kind` is a string on purpose: the catalogue is
 /// still being decided and must not need a migration per change.
 model Notification {
-  id               String    @id @default(uuid())
+  id               String             @id @default(uuid())
   userId           String
-  user             Patient   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  user             Patient            @relation(fields: [userId], references: [id], onDelete: Cascade)
   kind             String
   dedupeKey        String? // same key sent or queued the same day => duplicate
   title            String
   body             String
   route            String? // in-app path the tap opens, e.g. "ollie?threadId=…"
   threadId         String?
-  scheduledFor     DateTime  @default(now())
-  status           String    @default("queued") // queued | sent | suppressed | merged | failed
+  scheduledFor     DateTime           @default(now())
+  status           String             @default("queued") // queued | sent | suppressed | merged | failed
   suppressedReason String? // quiet_hours | budget | toggle_off | duplicate | no_device | no_transport
   error            String?
   sentAt           DateTime?
@@ -1312,11 +1312,30 @@ model Notification {
   openedAt         DateTime?
   /// Extra content a kind needs beyond title/body — a meal check carries { slot, favoriteId }.
   data             Json?
-  createdAt        DateTime  @default(now())
-  updatedAt        DateTime  @updatedAt
+  createdAt        DateTime           @default(now())
+  updatedAt        DateTime           @updatedAt
+  /// The lock-screen cards a meal check started, one per phone.
+  liveActivities   LiveActivityCard[]
 
   @@index([userId, createdAt])
   @@index([status, scheduledFor])
+}
+
+/// One meal-check card on one phone (Nov 29 2026): its own update token, so
+/// the server can close it — when the meal gets logged another way, when the
+/// next meal's card comes, or after two hours unanswered.
+model LiveActivityCard {
+  id             String       @id @default(uuid())
+  notificationId String
+  notification   Notification @relation(fields: [notificationId], references: [id], onDelete: Cascade)
+  userId         String
+  token          String       @unique
+  bundleId       String
+  apnsEnv        String       @default("production")
+  endedAt        DateTime?
+  createdAt      DateTime     @default(now())
+
+  @@index([userId, endedAt])
 }
 
 /// Live Activity push-to-start tokens (Nov 28 2026, meal-check card): one per
@@ -1998,20 +2017,20 @@ model PreventiveDone {
 /// plan — an ACTIVE HealthPlan's targets win while it runs. Calories live in
 /// PatientSummary.caloricAmount (read across nutrition), not here.
 model ProfileTargets {
-  id                String   @id @default(uuid())
-  patientId         String   @unique
-  patient           Patient  @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  id                String    @id @default(uuid())
+  patientId         String    @unique
+  patient           Patient   @relation(fields: [patientId], references: [id], onDelete: Cascade)
   proteinG          Int?
   sleepMinutes      Int?
   sessionsPerWeek   Int?
   activeMinutesWeek Int?
   /// Keys the person set themselves (calories, proteinG, …) — never recomputed.
-  edited            String[] @default([])
+  edited            String[]  @default([])
   /// Ollie's one-line reason per key (the hybrid, Nov 22 2026); absent = the formula's line.
   reasons           Json?
   /// When Ollie last adjusted them from the Health ID; null = formula numbers only.
   adjustedAt        DateTime?
-  computedAt        DateTime @default(now())
-  createdAt         DateTime @default(now())
-  updatedAt         DateTime @updatedAt
+  computedAt        DateTime  @default(now())
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
 }

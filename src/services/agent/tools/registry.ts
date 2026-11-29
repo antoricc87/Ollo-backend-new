@@ -33,6 +33,22 @@ export type ToolContext = {
   userWords?: string[];
   /** A scheduled run (nobody is there to answer a question): designers decide instead of asking. */
   proactive?: boolean;
+  /** The question from Ollo this turn answers (e.g. the lock-screen meal check) — see `Answering`. */
+  answering?: Answering | null;
+};
+
+/**
+ * What the person's message is an answer to, when Ollo asked first outside a
+ * chat (Nov 29 2026: the missed-meal card — "Lunch?" → "pasta with peas").
+ * Shared: the router loads the area, the prompt says what was asked, and the
+ * tool that records the answer reads it (log_meal: the meal type).
+ */
+export type Answering = { kind: "meal_check"; slot: "BREAKFAST" | "LUNCH" | "DINNER" };
+
+export const parseAnswering = (raw: unknown): Answering | null => {
+  const a = raw as { kind?: unknown; slot?: unknown } | null;
+  if (a?.kind === "meal_check" && (a.slot === "BREAKFAST" || a.slot === "LUNCH" || a.slot === "DINNER")) return { kind: "meal_check", slot: a.slot };
+  return null;
 };
 
 /** The request as the model summarised it, plus their own words — what a designer should read. */
