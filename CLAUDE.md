@@ -2278,7 +2278,7 @@ PRIMARY doctor, then to its on-call pool, and a doctor claims it into a visit. B
   get / atomic claim / status rules) and `phase1/careTeam.model.ts` (care team, set PRIMARY, encounters, handout).
   The handout is `EncounterService.clinicianHandout()` — the same code-built text as lines, no LLM, no event logged.
   Refusals use the JSON envelope; unknown routes keep Express's non-JSON 404 (the clinician side relies on it).
-- Patient routes `src/services/consults/consults.routes.ts`: `GET /api/consults`, `GET /api/consults/:id`,
+- Patient routes `src/services/consults/consults.routes.ts`: `POST /api/consults {encounterId}` ("Ask an Ollo doctor": `EncounterService.askOlloDoctor` records OLLO_DOCTOR WITHOUT closing the check-in, opens the consult, returns it; idempotent; 422 `not_available` for an emergency outcome), `GET /api/consults`, `GET /api/consults/:id`,
   `POST /api/consults/:id/cancel` (WAITING only). `GET /api/clinicians/care-team` rows gain `role`.
 - Events (`seam/events/seamEvents.ts`): `emitSeamEvent` inside the same transaction as the change; feed
   `GET /api/seam/events?after=&limit=`; webhook sender started at boot (every 5 s + kicked after each emit), signs

@@ -2,6 +2,7 @@ import { Response } from "express";
 import { verifyToken } from "../../utils/auth_token";
 import Util from "../../utils/response";
 import { ConsultError, PatientConsultService } from "../seam/phase1/consult.model";
+import EncounterService from "../encounter/model/encounter.model";
 
 /**
  * Patient consult requests (Phase 1) — patient token; identity ONLY from
@@ -29,6 +30,21 @@ export default class Routes {
   }
 
   appRoutes() {
+    // "Ask an Ollo doctor" from a check-in: idempotent (returns the open consult if there is one).
+    this.app.post("/api/consults", verifyToken, async (req: any, res: Response) => {
+      const encounterId = typeof req.body?.encounterId === "string" ? req.body.encounterId.trim() : "";
+      if (!encounterId) return res.status(400).json(Util.error({}, "encounterId is required"));
+      try {
+        const patientId = String(req.user.id);
+        const open = await EncounterService.askOlloDoctor(patientId, encounterId);
+        if (open === undefined) return res.status(404).json(Util.error({}, "Check-in not found"));
+        if (open === null) return res.status(422).json(Util.error({ code: "not_available" }, "A doctor request isn't available for this check-in"));
+        return res.status(200).json(Util.success(await PatientConsultService.get(patientId, open.id), "Sent to the Ollo doctors"));
+      } catch (e) {
+        console.error("consults: request failed", e);
+        return res.status(500).json(Util.error({}, "Could not send the request"));
+      }
+    });
     this.app.get("/api/consults", verifyToken, handler("list consults", (p) => PatientConsultService.list(p), "Consults fetched"));
     this.app.get("/api/consults/:id", verifyToken, handler("fetch the consult", (p, req) => PatientConsultService.get(p, String(req.params.id)), "Consult fetched"));
     this.app.post("/api/consults/:id/cancel", verifyToken, handler("cancel the consult", (p, req) => PatientConsultService.cancel(p, String(req.params.id)), "Consult cancelled"));

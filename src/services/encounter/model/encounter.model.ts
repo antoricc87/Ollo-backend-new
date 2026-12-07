@@ -623,6 +623,20 @@ class EncounterService {
   routeDecided = routeDecided;
 
   /**
+   * "Ask an Ollo doctor" (Phase 1): records the OLLO_DOCTOR route WITHOUT
+   * closing the check-in (follow-ups carry on) and opens the consult. Returns
+   * the open consult for this check-in, or null when none could be opened
+   * (an emergency outcome never becomes a consult). Unknown check-in → undefined.
+   */
+  async askOlloDoctor(patientId: string, id: string) {
+    const r = await prisma.encounter.updateMany({ where: { id, patientId }, data: { route: "OLLO_DOCTOR" } });
+    if (!r.count) return undefined;
+    await logEvent(id, "route_choice", { choice: "ollo_doctor", via: "consult" });
+    await requestConsultForEncounter(id);
+    return prisma.consultRequest.findFirst({ where: { encounterId: id, patientId, status: { in: ["WAITING", "CLAIMED", "IN_VISIT"] } }, select: { id: true } });
+  }
+
+  /**
    * Closed by itself (Nov 16 2026), with what they reported as the outcome.
    * `phase` is left alone: it describes the interview, which is unchanged.
    */
