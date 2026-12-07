@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { US_STATES } from "./grants";
 
 /** Directory fields the clinician service publishes for a clinician (PUT /api/seam/clinicians/:externalId). */
 export const clinicianUpsertSchema = z.object({
@@ -19,6 +20,12 @@ export const clinicianUpsertSchema = z.object({
   country: z.string().max(100).nullable().optional(),
   acceptedInsurances: z.array(z.string().max(100)).max(50).optional(),
   isActive: z.boolean().optional(),
+  /** Phase 1: US states the clinician is licensed in (2-letter codes). [] = licence unknown = eligible everywhere. */
+  licensedStates: z
+    .array(z.string().trim().toUpperCase().refine((x) => US_STATES.has(x), "not a US state code"))
+    .max(60)
+    .transform((xs) => [...new Set(xs)].sort())
+    .optional(),
 });
 export type ClinicianUpsert = z.infer<typeof clinicianUpsertSchema>;
 
@@ -50,3 +57,12 @@ export const bookingStatusSchema = z.object({
 
 /* ------------------------------ S5: messaging ----------------------------- */
 export const messageSchema = z.object({ content: z.string().trim().min(1).max(10_000) });
+
+/* ------------------------------ Phase 1 ----------------------------------- */
+export const setPrimarySchema = z.object({ clinicianExternalId: z.string().trim().min(1).max(100) });
+
+export const CONSULT_STATUSES = ["WAITING", "CLAIMED", "IN_VISIT", "DONE", "EXPIRED", "CANCELLED"] as const;
+export const consultStatusSchema = z.object({
+  status: z.enum(["IN_VISIT", "DONE", "EXPIRED", "CANCELLED"]),
+  visitExternalId: z.string().trim().min(1).max(100).optional(),
+});

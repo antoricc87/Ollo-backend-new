@@ -2258,3 +2258,33 @@ next two off nights count as "back". `Detector.insideUsual` (dip:
 only a night inside counts, an off night resets the count. The chart's dot
 colour is the same judgement, so dots and "2 of 4" cannot disagree.
 App side not built yet — waiting for his final design.
+
+## Phase 1 consults (Dec 7 2026) — seam half; spec `../Ollo-Clinician-Service/docs/phase1-seam-contract.md`
+
+A check-in routed to an Ollo doctor becomes a `ConsultRequest`; Ollo-Clinician-Service routes it to the patient's
+PRIMARY doctor, then to its on-call pool, and a doctor claims it into a visit. Branch `phase1-consults`.
+- Schema (additive, `db push`): `ConsultRequest` (+ enums `ConsultStatus`, `ConsultUrgency`), `SeamEvent` (outbox,
+  `seq` autoincrement), `Clinician.licensedStates String[]`, `CareTeamMember.role` (PRIMARY | MEMBER) + `expiresAt`,
+  `Patient.state` (2-letter US code; `updatePatient` validates it).
+- **Active grant = not revoked AND not expired** (`src/services/seam/grants.ts` `activeGrant()` / `isGrantActive()`); used by
+  requireGrant, patients/chats lists, the patient messaging check and `careTeamOf`. A booking / manual add clears
+  `expiresAt`; revoking demotes a PRIMARY to MEMBER. Licence rule `isLicensedFor`: empty `licensedStates` or unknown
+  patient state = eligible.
+- Creation (`seam/phase1/consult.model.ts` `requestConsultForEncounter`): when a check-in's route becomes OLLO_DOCTOR
+  (`EncounterService.close`, `setRoute` — also the Ollie tool `record_checkin_route`). One open consult per check-in
+  (advisory lock); URGENT on a SEEK_CARE_NOW flag or next step SEE_SOMEONE_TODAY; never for EMERGENCY flags / next
+  step; preferred = active PRIMARY. Best effort: never breaks the check-in.
+- Seam routes #1–#11 in `seam.routes.ts` → `controller/phase1.controller.ts`; models `phase1/consult.model.ts` (list /
+  get / atomic claim / status rules) and `phase1/careTeam.model.ts` (care team, set PRIMARY, encounters, handout).
+  The handout is `EncounterService.clinicianHandout()` — the same code-built text as lines, no LLM, no event logged.
+  Refusals use the JSON envelope; unknown routes keep Express's non-JSON 404 (the clinician side relies on it).
+- Patient routes `src/services/consults/consults.routes.ts`: `GET /api/consults`, `GET /api/consults/:id`,
+  `POST /api/consults/:id/cancel` (WAITING only). `GET /api/clinicians/care-team` rows gain `role`.
+- Events (`seam/events/seamEvents.ts`): `emitSeamEvent` inside the same transaction as the change; feed
+  `GET /api/seam/events?after=&limit=`; webhook sender started at boot (every 5 s + kicked after each emit), signs
+  `t=…,v1=HMAC-SHA256("<t>.<body>")`, backoff 5 s doubling to 10 min, 20 attempts, then only the feed has it.
+  Env: `CLINICIAN_SERVICE_URL` (e.g. http://localhost:5100) + `SEAM_WEBHOOK_SECRET` (≥32, identical in both .env);
+  either unset → no delivery, the clinician service polls the feed.
+- Push kinds added by the contract (title only, no PHI): `consult_claimed`, `consult_expired`, `care_team_changed`
+  (route `consults` / `careteam` — the mobile app's `routeFor` must whitelist them).
+- Tests `tests/seam/seam.phase1.test.ts`. Live check: `npm run seam:check` in Ollo-Clinician-Service.

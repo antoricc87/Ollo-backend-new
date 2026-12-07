@@ -31,6 +31,8 @@ model Clinician {
   zipCode            String?
   country            String?
   acceptedInsurances String[]             @default([])
+  /// US states the clinician is licensed in (2-letter codes). Empty = licence unknown = eligible everywhere (dev/back-compat).
+  licensedStates     String[]             @default([])
   isActive           Boolean              @default(true)
   createdAt          DateTime             @default(now())
   updatedAt          DateTime             @updatedAt
@@ -38,6 +40,8 @@ model Clinician {
   availabilities     WeeklyAvailability[]
   chats              Chat[]
   careTeamOf         CareTeamMember[]
+  preferredConsults  ConsultRequest[]     @relation("ConsultPreferred")
+  claimedConsults    ConsultRequest[]     @relation("ConsultClaimer")
 }
 
 /// The patient's care team = consent grants. Today a row is created when the
@@ -49,9 +53,13 @@ model CareTeamMember {
   patient     Patient   @relation(fields: [patientId], references: [id], onDelete: Cascade)
   clinicianId String
   clinician   Clinician @relation(fields: [clinicianId], references: [id], onDelete: Cascade)
-  source      String    @default("BOOKING") // BOOKING | MANUAL | SEED
+  source      String    @default("BOOKING") // BOOKING | MANUAL | SEED | ASSIGNED | CONSULT
+  /// PRIMARY (the patient's reference doctor, at most one active) | MEMBER
+  role        String    @default("MEMBER")
   addedAt     DateTime  @default(now())
   revokedAt   DateTime?
+  /// Time-limited grant (a consult claim: 30 days). Past = inactive. Null = no expiry.
+  expiresAt   DateTime?
 
   @@unique([patientId, clinicianId])
   @@index([patientId])
@@ -176,6 +184,9 @@ model Patient {
   preventivePlan       PreventivePlan?       @relation("PatientPreventivePlan")
   serviceBookings      ServiceBooking[]      @relation("PatientServiceBookings")
   preventiveDone       PreventiveDone[]      @relation("PatientPreventiveDone")
+  /// US state of residence, 2-letter uppercase code (Phase 1 consults: licence routing). Null = unknown.
+  state                String?
+  consults             ConsultRequest[]
 }
 
 model DexcomToken {
@@ -1629,6 +1640,7 @@ model Encounter {
   outcome         String?
   events          EncounterEvent[]
   checkIns        EncounterCheckIn[]
+  consults        ConsultRequest[]
 
   @@index([patientId, status])
 }
@@ -2033,4 +2045,60 @@ model ProfileTargets {
   computedAt        DateTime  @default(now())
   createdAt         DateTime  @default(now())
   updatedAt         DateTime  @updatedAt
+}
+
+/// Phase 1 consults (docs: Ollo-Clinician-Service/docs/phase1-seam-contract.md).
+/// A check-in routed to an Ollo doctor asks for one; the clinician service routes and claims it.
+enum ConsultStatus {
+  WAITING
+  CLAIMED
+  IN_VISIT
+  DONE
+  EXPIRED
+  CANCELLED
+}
+
+enum ConsultUrgency {
+  URGENT
+  ROUTINE
+}
+
+model ConsultRequest {
+  id                   String         @id @default(uuid())
+  patientId            String
+  patient              Patient        @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  encounterId          String?
+  encounter            Encounter?     @relation(fields: [encounterId], references: [id], onDelete: SetNull)
+  urgency              ConsultUrgency
+  status               ConsultStatus  @default(WAITING)
+  /// The patient's active PRIMARY when the request was made.
+  preferredClinicianId String?
+  preferredClinician   Clinician?     @relation("ConsultPreferred", fields: [preferredClinicianId], references: [id], onDelete: SetNull)
+  claimedById          String?
+  claimedBy            Clinician?     @relation("ConsultClaimer", fields: [claimedById], references: [id], onDelete: SetNull)
+  claimedAt            DateTime?
+  /// The clinician service's Visit id once the consult is in a visit.
+  visitExternalId      String?
+  createdAt            DateTime       @default(now())
+  updatedAt            DateTime       @updatedAt
+
+  @@index([status, createdAt])
+  @@index([patientId, createdAt])
+  @@index([encounterId])
+}
+
+/// Outbox of seam events (ids and enums only). `seq` orders the feed (GET /api/seam/events);
+/// the webhook sender delivers each row to the clinician service with retries.
+model SeamEvent {
+  id            String    @id @default(uuid())
+  seq           Int       @unique @default(autoincrement())
+  type          String
+  data          Json
+  occurredAt    DateTime  @default(now())
+  deliveredAt   DateTime?
+  attempts      Int       @default(0)
+  nextAttemptAt DateTime  @default(now())
+  lastError     String?
+
+  @@index([deliveredAt, nextAttemptAt])
 }

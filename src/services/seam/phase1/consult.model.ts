@@ -1,0 +1,282 @@
+/**
+ * PHASE 1 CONSULTS — a check-in routed to an Ollo doctor becomes a
+ * ConsultRequest; Ollo-Clinician-Service routes it to its doctors, one claims
+ * it (atomically) and opens a visit. Contract:
+ * Ollo-Clinician-Service/docs/phase1-seam-contract.md (routes #7–#10, CREATION,
+ * PATIENT ROUTES). Events carry ids and enums only; pushes carry no PHI.
+ */
+import type { Clinician, ConsultRequest, ConsultStatus, Patient } from "@prisma/client";
+import prisma from "../../../utility/prismaClient";
+import { calculateAgeFromDob } from "../../../utils/calculateAgefromDob";
+import { sendNow } from "../../notifications/notifications.service";
+import { resolveProtocol } from "../../encounter/domain/protocols";
+import { bookingReason } from "../../encounter/domain/summary";
+import { emitSeamEvent, kickSeamWebhookSender } from "../events/seamEvents";
+import { activeGrant, isGrantActive, isLicensedFor } from "../grants";
+
+export const OPEN_STATUSES: ConsultStatus[] = ["WAITING", "CLAIMED", "IN_VISIT"];
+export const CONSULT_GRANT_DAYS = 30;
+
+/** A refusal the controller maps onto an HTTP status (JSON envelope). */
+export class ConsultError extends Error {
+  constructor(public status: 403 | 404 | 409, message: string) {
+    super(message);
+  }
+}
+
+type Caller = Pick<Clinician, "id" | "externalId" | "licensedStates">;
+
+const consultInclude = {
+  patient: { select: { id: true, firstName: true, lastName: true, dob: true, gender: true, state: true } },
+  encounter: { select: { complaintKey: true } },
+  preferredClinician: { select: { externalId: true } },
+  claimedBy: { select: { externalId: true, firstName: true, lastName: true } },
+} as const;
+
+type ConsultRow = ConsultRequest & {
+  patient: Pick<Patient, "id" | "firstName" | "lastName" | "dob" | "gender" | "state">;
+  encounter: { complaintKey: string } | null;
+  preferredClinician: { externalId: string | null } | null;
+  claimedBy: { externalId: string | null; firstName: string; lastName: string } | null;
+};
+
+/** "Ada L." — first name plus last initial, nothing more. */
+export const displayName = (p: { firstName: string | null; lastName: string | null }) => {
+  const first = (p.firstName ?? "").trim();
+  const initial = (p.lastName ?? "").trim().charAt(0);
+  const name = [first, initial ? `${initial.toUpperCase()}.` : ""].filter(Boolean).join(" ");
+  return name || "Patient";
+};
+
+const ageOf = (dob: Date | null) => {
+  if (!dob) return null;
+  const a = calculateAgeFromDob(dob as any);
+  return typeof a === "number" && Number.isFinite(a) ? a : null;
+};
+
+/** The SeamConsult wire shape (contract, do not rename fields). */
+export const toSeamConsult = (c: ConsultRow) => ({
+  id: c.id,
+  patientId: c.patientId,
+  patientDisplayName: displayName(c.patient),
+  patientAge: ageOf(c.patient.dob),
+  patientSex: c.patient.gender ?? null,
+  patientState: c.patient.state ?? null,
+  encounterId: c.encounterId,
+  urgency: c.urgency,
+  reason: c.encounter ? bookingReason(resolveProtocol(c.encounter.complaintKey)) : null,
+  status: c.status,
+  preferredClinicianExternalId: c.preferredClinician?.externalId ?? null,
+  claimedByExternalId: c.claimedBy?.externalId ?? null,
+  claimedAt: c.claimedAt ? c.claimedAt.toISOString() : null,
+  visitExternalId: c.visitExternalId,
+  createdAt: c.createdAt.toISOString(),
+  updatedAt: c.updatedAt.toISOString(),
+});
+
+/** What a clinician may see: preferred = caller, claimed by the caller, or WAITING and licence-eligible. */
+const visibleTo = (caller: Caller) => ({
+  OR: [
+    { preferredClinicianId: caller.id },
+    { claimedById: caller.id },
+    {
+      status: "WAITING" as const,
+      ...(caller.licensedStates.length ? { patient: { OR: [{ state: null }, { state: { in: caller.licensedStates } }] } } : {}),
+    },
+  ],
+});
+
+const push = async (input: Parameters<typeof sendNow>[0]) => {
+  try {
+    await sendNow(input);
+  } catch (e) {
+    console.warn("[consults] push failed", (e as Error)?.message);
+  }
+};
+
+const statusData = (c: { id: string; status: ConsultStatus; visitExternalId: string | null }) => ({
+  consultId: c.id,
+  status: c.status,
+  visitExternalId: c.visitExternalId,
+});
+
+/* ------------------------------- clinician side ------------------------------ */
+
+export class ConsultService {
+  /** #7 */
+  static async list(caller: Caller, statuses: ConsultStatus[]) {
+    const rows = await prisma.consultRequest.findMany({
+      where: { status: { in: statuses }, ...visibleTo(caller) },
+      orderBy: { createdAt: "desc" },
+      take: 200,
+      include: consultInclude,
+    });
+    return rows.map((r) => toSeamConsult(r as ConsultRow));
+  }
+
+  /** #8 — same visibility, else null (404). */
+  static async get(caller: Caller, id: string) {
+    const row = await prisma.consultRequest.findFirst({ where: { id, ...visibleTo(caller) }, include: consultInclude });
+    return row ? toSeamConsult(row as ConsultRow) : null;
+  }
+
+  /**
+   * #9 — atomic WAITING → CLAIMED. 404 unknown; 403 not licence-eligible;
+   * 409 `Already claimed` when it is no longer WAITING (even to its claimer).
+   * The claimer gets a 30-day CONSULT grant unless an active one exists.
+   */
+  static async claim(caller: Caller, id: string) {
+    const c = await prisma.consultRequest.findUnique({ where: { id }, include: { patient: { select: { state: true } } } });
+    if (!c) throw new ConsultError(404, "Consult not found");
+    if (!isLicensedFor(caller.licensedStates, c.patient.state)) throw new ConsultError(403, "Not licensed in the patient's state");
+    const now = new Date();
+    await prisma.$transaction(async (tx) => {
+      const u = await tx.consultRequest.updateMany({ where: { id, status: "WAITING" }, data: { status: "CLAIMED", claimedById: caller.id, claimedAt: now } });
+      if (!u.count) throw new ConsultError(409, "Already claimed");
+      const grant = await tx.careTeamMember.findUnique({ where: { patientId_clinicianId: { patientId: c.patientId, clinicianId: caller.id } } });
+      if (!isGrantActive(grant, now)) {
+        const expiresAt = new Date(now.getTime() + CONSULT_GRANT_DAYS * 86400_000);
+        await tx.careTeamMember.upsert({
+          where: { patientId_clinicianId: { patientId: c.patientId, clinicianId: caller.id } },
+          create: { patientId: c.patientId, clinicianId: caller.id, role: "MEMBER", source: "CONSULT", expiresAt },
+          update: { revokedAt: null, role: "MEMBER", source: "CONSULT", expiresAt },
+        });
+      }
+      await emitSeamEvent("consult.claimed", { consultId: id, clinicianExternalId: caller.externalId }, tx);
+    });
+    kickSeamWebhookSender();
+    await push({ userId: c.patientId, kind: "consult_claimed", title: "A clinician is reviewing your check-in", body: "Open Ollo for the details.", route: "consults", dedupeKey: `consult:${id}:claimed` });
+    return this.loadWire(id);
+  }
+
+  /**
+   * #10 — IN_VISIT (from CLAIMED), DONE / CANCELLED (from CLAIMED or IN_VISIT)
+   * only by the claimer; EXPIRED only from WAITING, by any active clinician.
+   * Illegal transition → 409.
+   */
+  static async setStatus(caller: Caller, id: string, status: "IN_VISIT" | "DONE" | "EXPIRED" | "CANCELLED", visitExternalId?: string) {
+    const c = await prisma.consultRequest.findUnique({ where: { id }, select: { id: true, patientId: true, status: true, claimedById: true } });
+    if (!c) throw new ConsultError(404, "Consult not found");
+    const from: ConsultStatus[] = status === "EXPIRED" ? ["WAITING"] : status === "IN_VISIT" ? ["CLAIMED"] : ["CLAIMED", "IN_VISIT"];
+    if (status !== "EXPIRED" && c.claimedById !== caller.id) {
+      if (!from.includes(c.status)) throw new ConsultError(409, `Cannot move a ${c.status} consult to ${status}`);
+      throw new ConsultError(403, "Only the clinician who claimed this consult can change it");
+    }
+    const updated = await prisma.$transaction(async (tx) => {
+      const u = await tx.consultRequest.updateMany({
+        where: { id, status: { in: from }, ...(status === "EXPIRED" ? {} : { claimedById: caller.id }) },
+        data: { status, ...(visitExternalId ? { visitExternalId } : {}) },
+      });
+      if (!u.count) throw new ConsultError(409, `Cannot move a ${c.status} consult to ${status}`);
+      const row = await tx.consultRequest.findUniqueOrThrow({ where: { id }, select: { id: true, status: true, visitExternalId: true } });
+      await emitSeamEvent("consult.status", statusData(row), tx);
+      return row;
+    });
+    kickSeamWebhookSender();
+    if (updated.status === "EXPIRED") {
+      await push({ userId: c.patientId, kind: "consult_expired", title: "No clinician was free, book a visit", body: "Open Ollo to book a visit.", route: "consults", dedupeKey: `consult:${id}:expired` });
+    }
+    return this.loadWire(id);
+  }
+
+  private static async loadWire(id: string) {
+    const row = await prisma.consultRequest.findUniqueOrThrow({ where: { id }, include: consultInclude });
+    return toSeamConsult(row as ConsultRow);
+  }
+}
+
+/* -------------------------------- creation ---------------------------------- */
+
+type FlagRow = { level?: string };
+
+/**
+ * CREATION rule: when a check-in's route becomes OLLO_DOCTOR, open ONE consult
+ * unless one is already open for it. URGENT on a SEEK_CARE_NOW warning sign or
+ * an assessed next step of SEE_SOMEONE_TODAY, else ROUTINE. Never for an
+ * EMERGENCY or CRISIS outcome (those keep their own scripts). The preferred
+ * clinician is the patient's active PRIMARY. Best effort: never throws to the
+ * caller, so a consult problem never breaks the check-in.
+ */
+export const requestConsultForEncounter = async (encounterId: string): Promise<ConsultRequest | null> => {
+  try {
+    const e = await prisma.encounter.findUnique({ where: { id: encounterId }, select: { id: true, patientId: true, route: true, redFlags: true } });
+    if (!e || e.route !== "OLLO_DOCTOR") return null;
+    const flags = (Array.isArray(e.redFlags) ? e.redFlags : []) as FlagRow[];
+    const assessment = await prisma.encounterEvent.findFirst({ where: { encounterId, kind: "assessment" }, orderBy: { seq: "desc" }, select: { payload: true } });
+    const nextStep = ((assessment?.payload as { nextStep?: { kind?: string } } | null)?.nextStep?.kind ?? null) as string | null;
+    if (flags.some((f) => f.level === "EMERGENCY") || nextStep === "EMERGENCY") return null;
+    const urgency = flags.some((f) => f.level === "SEEK_CARE_NOW") || nextStep === "SEE_SOMEONE_TODAY" ? "URGENT" : "ROUTINE";
+
+    const created = await prisma.$transaction(async (tx) => {
+      // One open consult per check-in, even when two triggers race.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`consult:${encounterId}`}))`;
+      const open = await tx.consultRequest.findFirst({ where: { encounterId, status: { in: OPEN_STATUSES } }, select: { id: true } });
+      if (open) return null;
+      const primary = await tx.careTeamMember.findFirst({
+        where: { patientId: e.patientId, role: "PRIMARY", ...activeGrant(), clinician: { isActive: true } },
+        select: { clinician: { select: { id: true, externalId: true } } },
+      });
+      const patient = await tx.patient.findUnique({ where: { id: e.patientId }, select: { state: true } });
+      const c = await tx.consultRequest.create({
+        data: { patientId: e.patientId, encounterId, urgency, preferredClinicianId: primary?.clinician.id ?? null },
+      });
+      await emitSeamEvent(
+        "consult.requested",
+        {
+          consultId: c.id,
+          patientId: e.patientId,
+          encounterId,
+          urgency,
+          preferredClinicianExternalId: primary?.clinician.externalId ?? null,
+          patientState: patient?.state ?? null,
+        },
+        tx
+      );
+      return c;
+    });
+    if (created) kickSeamWebhookSender();
+    return created;
+  } catch (err) {
+    console.error("[consults] could not open a consult for a check-in", (err as Error)?.message);
+    return null;
+  }
+};
+
+/* -------------------------------- patient side ------------------------------- */
+
+const patientView = (c: ConsultRequest & { claimedBy: { firstName: string; lastName: string } | null }) => ({
+  id: c.id,
+  encounterId: c.encounterId,
+  urgency: c.urgency,
+  status: c.status,
+  clinicianName: c.claimedBy ? `${c.claimedBy.firstName} ${c.claimedBy.lastName}`.trim() : null,
+  createdAt: c.createdAt,
+  updatedAt: c.updatedAt,
+});
+
+const claimerName = { claimedBy: { select: { firstName: true, lastName: true } } } as const;
+
+export class PatientConsultService {
+  static async list(patientId: string) {
+    const rows = await prisma.consultRequest.findMany({ where: { patientId }, orderBy: { createdAt: "desc" }, take: 50, include: claimerName });
+    return rows.map(patientView);
+  }
+
+  static async get(patientId: string, id: string) {
+    const row = await prisma.consultRequest.findFirst({ where: { id, patientId }, include: claimerName });
+    return row ? patientView(row) : null;
+  }
+
+  /** Only WAITING → CANCELLED. null = not found; ConsultError 409 = no longer waiting. */
+  static async cancel(patientId: string, id: string) {
+    const c = await prisma.consultRequest.findFirst({ where: { id, patientId }, select: { id: true, status: true } });
+    if (!c) return null;
+    await prisma.$transaction(async (tx) => {
+      const u = await tx.consultRequest.updateMany({ where: { id, patientId, status: "WAITING" }, data: { status: "CANCELLED" } });
+      if (!u.count) throw new ConsultError(409, "This request can no longer be cancelled");
+      await emitSeamEvent("consult.status", { consultId: id, status: "CANCELLED", visitExternalId: null }, tx);
+    });
+    kickSeamWebhookSender();
+    return this.get(patientId, id);
+  }
+}

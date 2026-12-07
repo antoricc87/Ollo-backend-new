@@ -11,15 +11,17 @@
  *   requireClinician — `X-Clinician-External-Id` must match an ACTIVE Clinician
  *                      directory row; attaches `req.seam.clinician`.
  *   requireGrant     — the patient in `req.params[param]` must have an active
- *                      CareTeamMember for that clinician; 403 otherwise.
+ *                      CareTeamMember for that clinician (not revoked, not
+ *                      expired); 403 otherwise.
  * `logSeamAccess(resource)` writes a SeamAccessLog row when the response ends.
  */
 import { NextFunction, Request, Response } from "express";
 import { timingSafeEqual } from "crypto";
 import prisma from "../../utility/prismaClient";
 import Util from "../../utils/response";
+import { activeGrant } from "./grants";
 
-export type SeamClinician = { id: string; externalId: string; firstName: string; lastName: string };
+export type SeamClinician = { id: string; externalId: string; firstName: string; lastName: string; licensedStates: string[] };
 export type SeamRequest = Request & { seam?: { clinician?: SeamClinician; patientId?: string } };
 
 export const CLINICIAN_HEADER = "x-clinician-external-id";
@@ -57,12 +59,13 @@ export const requireClinician = async (req: SeamRequest, res: Response, next: Ne
   try {
     const clinician = await prisma.clinician.findUnique({
       where: { externalId },
-      select: { id: true, externalId: true, firstName: true, lastName: true, isActive: true },
+      select: { id: true, externalId: true, firstName: true, lastName: true, isActive: true, licensedStates: true },
     });
     if (!clinician || !clinician.isActive) {
       return res.status(403).json(Util.error({}, "Unknown or inactive clinician"));
     }
-    req.seam = { ...(req.seam ?? {}), clinician: { ...clinician, externalId } };
+    const { isActive: _a, ...rest } = clinician;
+    req.seam = { ...(req.seam ?? {}), clinician: { ...rest, externalId } };
     return next();
   } catch (error) {
     console.error("seam: clinician lookup failed", error);
@@ -80,7 +83,7 @@ export const requireGrant =
     if (!patientId) return res.status(400).json(Util.error({}, "Patient id is required"));
     try {
       const grant = await prisma.careTeamMember.findFirst({
-        where: { patientId, clinicianId: clinician.id, revokedAt: null },
+        where: { patientId, clinicianId: clinician.id, ...activeGrant() },
         select: { id: true },
       });
       if (!grant) return res.status(403).json(Util.error({}, "No active grant for this patient"));

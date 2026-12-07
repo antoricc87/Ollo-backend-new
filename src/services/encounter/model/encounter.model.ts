@@ -21,6 +21,7 @@ import { calculateAgeFromDob } from "../../../utils/calculateAgefromDob";
 import { checkinModeFor } from "../domain/mode";
 import { CHECKIN_DISCLAIMER } from "../domain/assessment";
 import { GATE_DAYS, strictestGate, TrainingGate, trainingGateFor } from "../domain/trainingGate";
+import { requestConsultForEncounter } from "../../seam/phase1/consult.model";
 
 /**
  * Persistence and orchestration for the check-in.
@@ -420,6 +421,38 @@ class EncounterService {
   async handout(patientId: string, id: string) {
     const row = await prisma.encounter.findFirst({ where: { id, patientId } });
     if (!row) return null;
+    const built = await this.buildHandout(row);
+    await logEvent(id, "recap", { chars: built.text.length });
+    return { text: built.text, bookingReason: built.bookingReason };
+  }
+
+  /**
+   * The same handout for a clinician (Phase 1 seam #6): the exact code-built
+   * text as lines, plus the tripped warning signs. Read-only (no event logged).
+   */
+  async clinicianHandout(encounterId: string) {
+    const row = await prisma.encounter.findUnique({ where: { id: encounterId } });
+    if (!row) return null;
+    const built = await this.buildHandout(row);
+    return {
+      encounterId: row.id,
+      patientId: row.patientId,
+      complaintText: row.complaintText,
+      createdAt: row.createdAt.toISOString(),
+      lines: built.text.split("\n").filter((l) => l.trim().length > 0),
+      redFlags: built.state.redFlags.map((f) => ({ key: f.ruleId, label: f.criterion, level: f.level })),
+      provenance: `Ollo check-in handout (protocol ${row.complaintKey} v${row.protocolVersion}), built by code from the patient's answers and record; not a diagnosis.`,
+    };
+  }
+
+  /** The code-built booking-reason line of a check-in ("Check-in: …"). */
+  async bookingReasonFor(encounterId: string) {
+    const row = await prisma.encounter.findUnique({ where: { id: encounterId }, select: { complaintKey: true } });
+    return row ? bookingReason(resolveProtocol(row.complaintKey)) : null;
+  }
+
+  private async buildHandout(row: any) {
+    const patientId = row.patientId as string;
     const state = toState(row);
     const protocol = resolveProtocol(state.complaintKey);
     const ctx = await patientContext(patientId);
@@ -442,8 +475,7 @@ class EncounterService {
         })
       : [];
     const text = handout(state, protocol, { firstName: ctx.firstName, age: ctx.age, sex: ctx.sex }, ownData);
-    await logEvent(id, "recap", { chars: text.length });
-    return { text, bookingReason: bookingReason(protocol) };
+    return { text, bookingReason: bookingReason(protocol), state };
   }
 
   async close(patientId: string, id: string, route: EncounterRoute, bookingId?: string) {
@@ -454,6 +486,7 @@ class EncounterService {
       data: { status: "CLOSED", closedAt: new Date(), route, bookingId: bookingId ?? row.bookingId, phase: "CLOSED" },
     });
     await logEvent(id, "close", { route, bookingId: bookingId ?? null });
+    if (route === "OLLO_DOCTOR") await requestConsultForEncounter(id);
     const state = toState(updated);
     const ctx = await patientContext(patientId);
     return view(updated, state, resolveProtocol(state.complaintKey), ctx.region);
@@ -583,6 +616,7 @@ class EncounterService {
   async setRoute(patientId: string, id: string, choice: RouteChoice) {
     const r = await prisma.encounter.updateMany({ where: { id, patientId }, data: { route: ROUTE_OF[choice] } });
     if (r.count) await logEvent(id, "route_choice", { choice, via: "followup" });
+    if (r.count && ROUTE_OF[choice] === "OLLO_DOCTOR") await requestConsultForEncounter(id);
     return r.count > 0;
   }
 

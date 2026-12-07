@@ -21,7 +21,7 @@ describe("SeamMessagingService", () => {
     mockPrisma.chat.findMany.mockResolvedValueOnce([{ id: "c1", patient: { id: "p1", firstName: "A", lastName: "B" }, messages: [{ content: "hi", senderType: "PATIENT", createdAt: new Date() }], updatedAt: new Date(), createdAt: new Date() }]);
     mockPrisma.message.groupBy.mockResolvedValueOnce([{ chatId: "c1", _count: { _all: 2 } }]);
     const rows = await SeamMessagingService.chatsOf("cl-1");
-    expect(mockPrisma.chat.findMany.mock.calls[0][0].where).toEqual({ clinicianId: "cl-1", patient: { careTeam: { some: { clinicianId: "cl-1", revokedAt: null } } } });
+    expect(mockPrisma.chat.findMany.mock.calls[0][0].where).toEqual({ clinicianId: "cl-1", patient: { careTeam: { some: { clinicianId: "cl-1", revokedAt: null, OR: [{ expiresAt: null }, { expiresAt: { gt: expect.any(Date) } }] } } } });
     expect(rows[0]).toMatchObject({ id: "c1", unread: 2, lastMessage: { content: "hi" } });
   });
 

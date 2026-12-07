@@ -64,7 +64,7 @@ describe("requireClinician / requireGrant", () => {
     mockPrisma.careTeamMember.findFirst.mockResolvedValueOnce(null);
     let res = mockRes(); await requireGrant()(r, res, jest.fn()); expect(res.statusCode).toBe(403);
     expect(mockPrisma.careTeamMember.findFirst).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { patientId: "pt-1", clinicianId: "cl-1", revokedAt: null } })
+      expect.objectContaining({ where: { patientId: "pt-1", clinicianId: "cl-1", revokedAt: null, OR: [{ expiresAt: null }, { expiresAt: { gt: expect.any(Date) } }] } })
     );
 
     mockPrisma.careTeamMember.findFirst.mockResolvedValueOnce({ id: "g" });

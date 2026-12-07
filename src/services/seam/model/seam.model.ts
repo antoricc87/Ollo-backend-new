@@ -46,6 +46,7 @@ import { buildPatientSnapshot } from "../../agent/context/snapshot";
 import { fetchCurrentLabs } from "../../patient/model/patient.model";
 import LabsJourneyService from "../../labs_journey/model/labsJourney.model";
 import PlanService from "../../plan/model/plan.model";
+import { activeGrant } from "../grants";
 
 export type SeamPatientRow = {
   id: string;
@@ -55,6 +56,8 @@ export type SeamPatientRow = {
   gender: string | null;
   email: string;
   grant: { source: string; addedAt: Date };
+  /** Phase 1: the caller's role on this patient's care team. */
+  careRole: string;
   lastActivityAt: Date | null;
 };
 
@@ -65,17 +68,17 @@ const asDate = (s: string | Date | null | undefined): Date | null => {
 };
 
 export class SeamPatientService {
-  /** Patients who currently grant this clinician access, newest grant first. */
-  static async patientsOf(clinicianId: string): Promise<SeamPatientRow[]> {
+  /** Patients who currently grant this clinician access, newest grant first. `role` = PRIMARY → only those where the caller is PRIMARY. */
+  static async patientsOf(clinicianId: string, role?: "PRIMARY" | "MEMBER"): Promise<SeamPatientRow[]> {
     const grants = await prisma.careTeamMember.findMany({
-      where: { clinicianId, revokedAt: null },
+      where: { clinicianId, ...activeGrant(), ...(role ? { role } : {}) },
       include: { patient: { select: { id: true, firstName: true, lastName: true, dob: true, gender: true, email: true } } },
       orderBy: { addedAt: "desc" },
     });
     const rows = await Promise.all(
       grants.map(async (g) => {
         const last = await prisma.agentAuditLog.findFirst({ where: { patientId: g.patientId }, orderBy: { createdAt: "desc" }, select: { createdAt: true } });
-        return { ...g.patient, grant: { source: g.source, addedAt: g.addedAt }, lastActivityAt: last?.createdAt ?? null };
+        return { ...g.patient, grant: { source: g.source, addedAt: g.addedAt }, careRole: g.role, lastActivityAt: last?.createdAt ?? null };
       })
     );
     return rows;
@@ -247,7 +250,7 @@ export class SeamMessagingService {
   /** Threads of this clinician whose patient still grants access, newest activity first. */
   static async chatsOf(clinicianId: string) {
     const chats = await prisma.chat.findMany({
-      where: { clinicianId, patient: { careTeam: { some: { clinicianId, revokedAt: null } } } },
+      where: { clinicianId, patient: { careTeam: { some: { clinicianId, ...activeGrant() } } } },
       include: { patient: patientBrief, messages: { orderBy: { createdAt: "desc" }, take: 1 } },
       orderBy: { updatedAt: "desc" },
     });
@@ -270,7 +273,7 @@ export class SeamMessagingService {
   /** One thread (owner + active grant); reading marks the patient's messages as read. */
   static async chat(clinicianId: string, chatId: string) {
     const c = await prisma.chat.findFirst({
-      where: { id: chatId, clinicianId, patient: { careTeam: { some: { clinicianId, revokedAt: null } } } },
+      where: { id: chatId, clinicianId, patient: { careTeam: { some: { clinicianId, ...activeGrant() } } } },
       include: { patient: patientBrief, messages: { orderBy: { createdAt: "asc" } } },
     });
     if (!c) return null;
@@ -291,7 +294,7 @@ export class SeamMessagingService {
   /** Clinician reply; pushes to the patient (best effort). */
   static async send(clinicianId: string, chatId: string, content: string) {
     const c = await prisma.chat.findFirst({
-      where: { id: chatId, clinicianId, patient: { careTeam: { some: { clinicianId, revokedAt: null } } } },
+      where: { id: chatId, clinicianId, patient: { careTeam: { some: { clinicianId, ...activeGrant() } } } },
       include: { clinician: { select: { lastName: true } } },
     });
     if (!c) return null;

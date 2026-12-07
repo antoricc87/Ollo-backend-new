@@ -2,6 +2,7 @@ import { Response } from "express";
 import Util from "../../../utils/response";
 import prisma from "../../../utility/prismaClient";
 import MessagingService from "../model/messaging.model";
+import { activeGrant } from "../../seam/grants";
 
 /** Patient-token chat routes (restored with S5, now that a clinician service answers). */
 class MessagingHandler {
@@ -55,7 +56,7 @@ class MessagingHandler {
     const clinicianId = String(request.body?.clinicianId ?? "");
     if (!clinicianId) return response.status(400).json(Util.error({}, "clinicianId is required"));
     try {
-      const grant = await prisma.careTeamMember.findFirst({ where: { patientId: id, clinicianId, revokedAt: null } });
+      const grant = await prisma.careTeamMember.findFirst({ where: { patientId: id, clinicianId, ...activeGrant() } });
       if (!grant) return response.status(403).json(Util.error({}, "This clinician is not on your care team"));
       const chat = await MessagingService.createChat(clinicianId, id);
       return response.status(201).json(Util.success(chat, "Chat ready"));

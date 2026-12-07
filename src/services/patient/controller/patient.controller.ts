@@ -37,6 +37,7 @@ import {
   updateLabReportDate,
   deleteLabReport,
 } from "../model/patient.model";
+import { US_STATES } from "../../seam/grants";
 
 export class PatientHandler {
   //get patient by id
@@ -246,6 +247,14 @@ export class PatientHandler {
       const missing = await requiredMissing(patientId);
       if (missing.length)
         return res.status(422).json(Util.error({ code: "missing_facts", missing }, "Some details are still missing"));
+    }
+    // Phase 1: `state` = 2-letter US code (licence routing for consults); null/"" clears it.
+    if (patientData && "state" in patientData) {
+      const raw = patientData.state;
+      const code = typeof raw === "string" ? raw.trim().toUpperCase() : raw;
+      if (code === null || code === "") patientData.state = null;
+      else if (typeof code !== "string" || !US_STATES.has(code)) return res.status(400).json(Util.error({}, "state must be a 2-letter US state code"));
+      else patientData.state = code;
     }
     const updatedPatient = await updatePatient(patientId, patientData);
     if (updatedPatient) {

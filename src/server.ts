@@ -38,6 +38,8 @@ import "./services/agent/proactive/agent.worker";
 import { scheduleAgentProactiveTick } from "./services/agent/proactive/agent.scheduler";
 import NotificationsRoutes from "./services/notifications/notifications.routes";
 import WaitlistRoutes from "./services/waitlist/waitlist.routes";
+import ConsultRoutes from "./services/consults/consults.routes";
+import { startSeamWebhookSender } from "./services/seam/events/seamEvents";
 import { scheduleNotificationsSweep, startNotificationsWorker } from "./services/notifications/notifications.scheduler";
 import { removeLegacyRepeatables } from "./workers/config/jobQueque";
 require("dotenv").config();
@@ -128,11 +130,14 @@ class Server {
     new SignalsRoutes(this.app).routesConfig();
     new NotificationsRoutes(this.app).routesConfig();
     new WaitlistRoutes(this.app).routesConfig();
+    new ConsultRoutes(this.app).routesConfig();
   }
 
   startTheServer(callback?: (server: Server) => void) {
     this.appConfig();
     this.includeRoutes();
+    // Phase 1: delivers seam events to the clinician service (in dev too; off without CLINICIAN_SERVICE_URL + SEAM_WEBHOOK_SECRET).
+    startSeamWebhookSender();
     if (process.env.NODE_ENV !== "development") {
       void removeLegacyRepeatables();
       scheduleAgentProactiveTick();

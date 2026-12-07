@@ -1,0 +1,41 @@
+import { Response } from "express";
+import { verifyToken } from "../../utils/auth_token";
+import Util from "../../utils/response";
+import { ConsultError, PatientConsultService } from "../seam/phase1/consult.model";
+
+/**
+ * Patient consult requests (Phase 1) — patient token; identity ONLY from
+ * `request.user.id`. A consult is opened by the check-in (route OLLO_DOCTOR),
+ * never by this API; the patient can read it and cancel it while WAITING.
+ */
+const handler =
+  (name: string, fn: (patientId: string, req: any) => Promise<unknown>, okMsg: string) =>
+  async (req: any, res: Response) => {
+    try {
+      const data = await fn(String(req.user.id), req);
+      if (data === null) return res.status(404).json(Util.error({}, "Consult not found"));
+      return res.status(200).json(Util.success(data, okMsg));
+    } catch (e) {
+      if (e instanceof ConsultError) return res.status(e.status).json(Util.error({}, e.message));
+      console.error(`consults: ${name} failed`, e);
+      return res.status(500).json(Util.error({}, `Could not ${name}`));
+    }
+  };
+
+export default class Routes {
+  app: any;
+  constructor(app: any) {
+    this.app = app;
+  }
+
+  appRoutes() {
+    this.app.get("/api/consults", verifyToken, handler("list consults", (p) => PatientConsultService.list(p), "Consults fetched"));
+    this.app.get("/api/consults/:id", verifyToken, handler("fetch the consult", (p, req) => PatientConsultService.get(p, String(req.params.id)), "Consult fetched"));
+    this.app.post("/api/consults/:id/cancel", verifyToken, handler("cancel the consult", (p, req) => PatientConsultService.cancel(p, String(req.params.id)), "Consult cancelled"));
+  }
+
+  routesConfig() {
+    this.appRoutes();
+  }
+}
+module.exports = Routes;

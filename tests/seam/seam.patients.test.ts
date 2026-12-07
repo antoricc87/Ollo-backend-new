@@ -22,7 +22,7 @@ describe("SeamPatientService", () => {
     ]);
     mockPrisma.agentAuditLog.findFirst.mockResolvedValueOnce({ createdAt: new Date("2026-09-02") });
     const rows = await SeamPatientService.patientsOf("cl-1");
-    expect(mockPrisma.careTeamMember.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { clinicianId: "cl-1", revokedAt: null } }));
+    expect(mockPrisma.careTeamMember.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { clinicianId: "cl-1", revokedAt: null, OR: [{ expiresAt: null }, { expiresAt: { gt: expect.any(Date) } }] } }));
     expect(rows[0]).toMatchObject({ id: "p1", grant: { source: "BOOKING" }, lastActivityAt: new Date("2026-09-02") });
   });
 
