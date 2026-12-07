@@ -15,6 +15,7 @@ import { sendNow } from "../../notifications/notifications.service";
 import { emitSeamEvent, kickSeamWebhookSender } from "../events/seamEvents";
 import { ConsultError } from "./consult.model";
 import { emitConsultMessage, emitConsultRead } from "../../realtime/consultRealtime";
+import { ConsultCallService, type CallWire } from "./consultCall.model";
 
 export const MAX_MESSAGE_CHARS = 4000;
 
@@ -29,7 +30,8 @@ export const cleanContent = (raw: unknown): string | null => {
 };
 
 export type ThreadMessage = { id: string; from: MessageSenderType; content: string; createdAt: string; readAt: string | null };
-export type Thread = { consultId: string; status: ConsultStatus; open: boolean; clinicianName: string | null; messages: ThreadMessage[] };
+/** `calls`: the consult's video calls (the live one, if any, is RINGING / ACTIVE). */
+export type Thread = { consultId: string; status: ConsultStatus; open: boolean; clinicianName: string | null; messages: ThreadMessage[]; calls: CallWire[] };
 
 const toWire = (m: ConsultMessage): ThreadMessage => ({
   id: m.id,
@@ -47,13 +49,17 @@ const readThread = async (c: ThreadRow, viewer: MessageSenderType): Promise<Thre
   const other: MessageSenderType = viewer === "CLINICIAN" ? "PATIENT" : "CLINICIAN";
   const read = await prisma.consultMessage.updateMany({ where: { consultId: c.id, senderType: other, readAt: null }, data: { readAt: new Date() } });
   if (read?.count) emitConsultRead(c.id, other);
-  const rows = await prisma.consultMessage.findMany({ where: { consultId: c.id }, orderBy: { createdAt: "asc" }, take: 500 });
+  const [rows, calls] = await Promise.all([
+    prisma.consultMessage.findMany({ where: { consultId: c.id }, orderBy: { createdAt: "asc" }, take: 500 }),
+    ConsultCallService.history(c.id),
+  ]);
   return {
     consultId: c.id,
     status: c.status,
     open: isThreadOpen(c.status),
     clinicianName: c.claimedBy ? `${c.claimedBy.firstName} ${c.claimedBy.lastName}`.trim() : null,
     messages: rows.map(toWire),
+    calls,
   };
 };
 

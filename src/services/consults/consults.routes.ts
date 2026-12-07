@@ -4,6 +4,7 @@ import Util from "../../utils/response";
 import { ConsultError, PatientConsultService } from "../seam/phase1/consult.model";
 import EncounterService from "../encounter/model/encounter.model";
 import { cleanContent, ConsultThreadService, MAX_MESSAGE_CHARS } from "../seam/phase1/consultThread.model";
+import { ConsultCallService } from "../seam/phase1/consultCall.model";
 
 /**
  * Patient consult requests (Phase 1) — patient token; identity ONLY from
@@ -55,6 +56,8 @@ export default class Routes {
       if (!content) return res.status(400).json(Util.error({}, `Write 1–${MAX_MESSAGE_CHARS} characters`));
       return handler("send the message", (p) => ConsultThreadService.patientSend(p, String(req.params.id), content), "Message sent")(req, res);
     });
+    // Join the video call the doctor started (the patient never starts one) → {call, roomUrl, token}.
+    this.app.post("/api/consults/:id/call/join", verifyToken, handler("join the call", (p, req) => ConsultCallService.patientJoin(p, String(req.params.id)), "Call ready"));
     this.app.post("/api/consults/:id/cancel", verifyToken, handler("cancel the consult", (p, req) => PatientConsultService.cancel(p, String(req.params.id)), "Consult cancelled"));
   }
 

@@ -1,6 +1,7 @@
 const mockPrisma: any = {
   consultRequest: { findFirst: jest.fn() },
   consultMessage: { create: jest.fn(), findMany: jest.fn(), updateMany: jest.fn() },
+  consultCall: { findFirst: jest.fn(async () => null), findMany: jest.fn(async () => []), updateMany: jest.fn() },
   seamEvent: { create: jest.fn() },
 };
 mockPrisma.$transaction = jest.fn((fn: any) => fn(mockPrisma));

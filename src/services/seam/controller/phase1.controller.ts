@@ -13,6 +13,7 @@ import { ConsultError, ConsultService, OPEN_STATUSES } from "../phase1/consult.m
 import { SeamCareTeamService } from "../phase1/careTeam.model";
 import { feed } from "../events/seamEvents";
 import { cleanContent, ConsultThreadService, MAX_MESSAGE_CHARS } from "../phase1/consultThread.model";
+import { ConsultCallService } from "../phase1/consultCall.model";
 
 const caller = (req: SeamRequest) => {
   const c = req.seam!.clinician!;
@@ -119,6 +120,20 @@ class Phase1Handler {
     const r = await ConsultThreadService.clinicianSend(caller(req).id, String(req.params.id), content);
     req.seam = { ...req.seam, patientId: r.patientId };
     res.status(200).json(Util.success(r.message, "Message sent"));
+  });
+
+  /** #14 — the claimer starts (or rejoins) the consult's video call → {call, roomUrl, token}. */
+  callStart = run("Consult call start", async (req, res) => {
+    const r = await ConsultCallService.start(caller(req).id, String(req.params.id));
+    req.seam = { ...req.seam, patientId: r.patientId };
+    res.status(200).json(Util.success({ call: r.call, roomUrl: r.roomUrl, token: r.token }, "Call ready"));
+  });
+
+  /** #15 — the claimer ends the call for both sides → {call}. */
+  callEnd = run("Consult call end", async (req, res) => {
+    const r = await ConsultCallService.end(caller(req).id, String(req.params.id));
+    req.seam = { ...req.seam, patientId: r.patientId };
+    res.status(200).json(Util.success({ call: r.call }, "Call ended"));
   });
 
   /** #11 (bearer key only). */

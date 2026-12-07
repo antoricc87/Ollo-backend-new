@@ -20,7 +20,7 @@ export const CONSULT_GRANT_DAYS = 30;
 
 /** A refusal the controller maps onto an HTTP status (JSON envelope). */
 export class ConsultError extends Error {
-  constructor(public status: 403 | 404 | 409, message: string) {
+  constructor(public status: 403 | 404 | 409 | 502 | 503, message: string) {
     super(message);
   }
 }
@@ -176,6 +176,8 @@ export class ConsultService {
     });
     kickSeamWebhookSender();
     emitConsultStatus(id, updated.status);
+    // The consult ended: so does any call in it.
+    if (updated.status !== "IN_VISIT") await import("./consultCall.model").then((m) => m.ConsultCallService.endLive(id)).catch((e) => console.warn("[consults] ending the call failed", (e as Error)?.message));
     if (updated.status === "EXPIRED") {
       await push({ userId: c.patientId, kind: "consult_expired", title: "No clinician was free, book a visit", body: "Open Ollo to book a visit.", route: "consults", dedupeKey: `consult:${id}:expired` });
     }

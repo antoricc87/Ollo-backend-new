@@ -2081,6 +2081,8 @@ model ConsultRequest {
   visitExternalId      String?
   /// The consult's own conversation (opens at claim; separate from the care-team Chat and from Ollie).
   messages             ConsultMessage[]
+  /// Video calls in this consult (doctor-started; Daily rooms, media never stored).
+  calls                ConsultCall[]
   createdAt            DateTime         @default(now())
   updatedAt            DateTime         @updatedAt
 
@@ -2106,6 +2108,33 @@ model ConsultMessage {
   createdAt  DateTime          @default(now())
 
   @@index([consultId, createdAt])
+}
+
+/// A video call inside a consult. Only the claiming clinician starts or ends
+/// it; the patient joins. The provider room is private, named without any
+/// patient detail, and expires; nothing of the media is stored here.
+model ConsultCall {
+  id          String         @id @default(uuid())
+  consultId   String
+  consult     ConsultRequest @relation(fields: [consultId], references: [id], onDelete: Cascade)
+  /// Provider room name (random, no PHI) and its URL.
+  roomName    String         @unique
+  roomUrl     String
+  state       CallState      @default(RINGING)
+  startedById String
+  createdAt   DateTime       @default(now())
+  /// When the patient first joined (RINGING → ACTIVE).
+  answeredAt  DateTime?
+  endedAt     DateTime?
+  expiresAt   DateTime
+
+  @@index([consultId, createdAt])
+}
+
+enum CallState {
+  RINGING
+  ACTIVE
+  ENDED
 }
 
 /// Outbox of seam events (ids and enums only). `seq` orders the feed (GET /api/seam/events);

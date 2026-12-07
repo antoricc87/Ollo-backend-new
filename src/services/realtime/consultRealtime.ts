@@ -9,6 +9,7 @@
  *   consult:message {consultId, message}     — a new message (either side; clients dedupe by id)
  *   consult:read    {consultId, from}         — `from`'s messages were read by the other side
  *   consult:status  {consultId, status}       — claimed / in visit / done / expired / cancelled
+ *   consult:call    {consultId, callId, state} — the doctor started (RINGING), the patient joined (ACTIVE), it ended
  * Clients still fetch over REST on (re)connect — the socket only says "something changed".
  *
  * SINGLE-INSTANCE ONLY: rooms live in this process. A second backend instance
@@ -18,7 +19,7 @@
 import type http from "http";
 import jwt from "jsonwebtoken";
 import { Server, type Socket } from "socket.io";
-import type { ConsultStatus, MessageSenderType } from "@prisma/client";
+import type { CallState, ConsultStatus, MessageSenderType } from "@prisma/client";
 import prisma from "../../utility/prismaClient";
 
 let io: Server | null = null;
@@ -87,3 +88,5 @@ export const emitConsultMessage = (consultId: string, message: { id: string; fro
 export const emitConsultRead = (consultId: string, from: MessageSenderType) => emit(consultId, "consult:read", { from });
 
 export const emitConsultStatus = (consultId: string, status: ConsultStatus) => emit(consultId, "consult:status", { status });
+
+export const emitConsultCall = (consultId: string, callId: string, state: CallState) => emit(consultId, "consult:call", { callId, state });
