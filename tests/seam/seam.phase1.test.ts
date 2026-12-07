@@ -90,7 +90,7 @@ describe("claim (#9)", () => {
     expect(days).toBeGreaterThan(29.9);
     expect(days).toBeLessThan(30.1);
     expect(mockPrisma.seamEvent.create).toHaveBeenCalledWith({ data: { type: "consult.claimed", data: { consultId: "c-1", clinicianExternalId: "ext-1" } } });
-    expect(sendNow).toHaveBeenCalledWith(expect.objectContaining({ userId: "p-1", kind: "consult_claimed", title: "A clinician is reviewing your check-in" }));
+    expect(sendNow).toHaveBeenCalledWith(expect.objectContaining({ userId: "p-1", kind: "consult_claimed", title: "A doctor has picked up your check-in", route: "consults/c-1" }));
   });
 
   it("keeps an existing active grant untouched", async () => {

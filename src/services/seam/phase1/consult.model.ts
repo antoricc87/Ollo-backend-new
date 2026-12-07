@@ -145,7 +145,7 @@ export class ConsultService {
       await emitSeamEvent("consult.claimed", { consultId: id, clinicianExternalId: caller.externalId }, tx);
     });
     kickSeamWebhookSender();
-    await push({ userId: c.patientId, kind: "consult_claimed", title: "A clinician is reviewing your check-in", body: "Open Ollo for the details.", route: "consults", dedupeKey: `consult:${id}:claimed` });
+    await push({ userId: c.patientId, kind: "consult_claimed", title: "A doctor has picked up your check-in", body: "Open Ollo to talk with them.", route: `consults/${id}`, dedupeKey: `consult:${id}:claimed` });
     return this.loadWire(id);
   }
 

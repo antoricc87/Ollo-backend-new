@@ -12,6 +12,7 @@ import { SeamPatientService } from "../model/seam.model";
 import { ConsultError, ConsultService, OPEN_STATUSES } from "../phase1/consult.model";
 import { SeamCareTeamService } from "../phase1/careTeam.model";
 import { feed } from "../events/seamEvents";
+import { cleanContent, ConsultThreadService, MAX_MESSAGE_CHARS } from "../phase1/consultThread.model";
 
 const caller = (req: SeamRequest) => {
   const c = req.seam!.clinician!;
@@ -102,6 +103,22 @@ class Phase1Handler {
     const c = await ConsultService.setStatus(caller(req), String(req.params.id), parsed.data.status, parsed.data.visitExternalId);
     req.seam = { ...req.seam, patientId: c.patientId };
     res.status(200).json(Util.success(c, "Consult updated"));
+  });
+
+  /** #12 — the consult's conversation; the claimer only. */
+  consultMessages = run("Consult messages fetch", async (req, res) => {
+    const r = await ConsultThreadService.clinicianThread(caller(req).id, String(req.params.id));
+    req.seam = { ...req.seam, patientId: r.patientId };
+    res.status(200).json(Util.success(r.thread, "Messages fetched"));
+  });
+
+  /** #13 — the claimer writes to the patient; 409 once the consult has ended. */
+  consultSend = run("Consult message send", async (req, res) => {
+    const content = cleanContent(req.body?.content);
+    if (!content) return res.status(400).json(Util.error({}, `content must be 1–${MAX_MESSAGE_CHARS} characters`));
+    const r = await ConsultThreadService.clinicianSend(caller(req).id, String(req.params.id), content);
+    req.seam = { ...req.seam, patientId: r.patientId };
+    res.status(200).json(Util.success(r.message, "Message sent"));
   });
 
   /** #11 (bearer key only). */

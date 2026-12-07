@@ -14,7 +14,7 @@ import { createHmac } from "crypto";
 import type { Prisma, PrismaClient, SeamEvent } from "@prisma/client";
 import prisma from "../../../utility/prismaClient";
 
-export type SeamEventType = "consult.requested" | "consult.claimed" | "consult.status" | "careteam.primary_changed";
+export type SeamEventType = "consult.requested" | "consult.claimed" | "consult.status" | "careteam.primary_changed" | "consult.message";
 
 type Tx = Prisma.TransactionClient | PrismaClient;
 

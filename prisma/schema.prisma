@@ -2064,27 +2064,48 @@ enum ConsultUrgency {
 }
 
 model ConsultRequest {
-  id                   String         @id @default(uuid())
+  id                   String           @id @default(uuid())
   patientId            String
-  patient              Patient        @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  patient              Patient          @relation(fields: [patientId], references: [id], onDelete: Cascade)
   encounterId          String?
-  encounter            Encounter?     @relation(fields: [encounterId], references: [id], onDelete: SetNull)
+  encounter            Encounter?       @relation(fields: [encounterId], references: [id], onDelete: SetNull)
   urgency              ConsultUrgency
-  status               ConsultStatus  @default(WAITING)
+  status               ConsultStatus    @default(WAITING)
   /// The patient's active PRIMARY when the request was made.
   preferredClinicianId String?
-  preferredClinician   Clinician?     @relation("ConsultPreferred", fields: [preferredClinicianId], references: [id], onDelete: SetNull)
+  preferredClinician   Clinician?       @relation("ConsultPreferred", fields: [preferredClinicianId], references: [id], onDelete: SetNull)
   claimedById          String?
-  claimedBy            Clinician?     @relation("ConsultClaimer", fields: [claimedById], references: [id], onDelete: SetNull)
+  claimedBy            Clinician?       @relation("ConsultClaimer", fields: [claimedById], references: [id], onDelete: SetNull)
   claimedAt            DateTime?
   /// The clinician service's Visit id once the consult is in a visit.
   visitExternalId      String?
-  createdAt            DateTime       @default(now())
-  updatedAt            DateTime       @updatedAt
+  /// The consult's own conversation (opens at claim; separate from the care-team Chat and from Ollie).
+  messages             ConsultMessage[]
+  createdAt            DateTime         @default(now())
+  updatedAt            DateTime         @updatedAt
 
   @@index([status, createdAt])
   @@index([patientId, createdAt])
   @@index([encounterId])
+}
+
+/// A message in a consult's conversation between the patient and the claiming
+/// clinician. Writable while the consult is CLAIMED / IN_VISIT; read-only after.
+/// Kept apart from `Message` (the long-lived care-team chat) so it stays tied to
+/// the escalation; a video call will attach to the same consult later.
+model ConsultMessage {
+  id         String            @id @default(uuid())
+  consultId  String
+  consult    ConsultRequest    @relation(fields: [consultId], references: [id], onDelete: Cascade)
+  senderType MessageSenderType
+  /// Clinician.id or Patient.id, per senderType.
+  senderId   String
+  content    String
+  /// Set when the other side has fetched it.
+  readAt     DateTime?
+  createdAt  DateTime          @default(now())
+
+  @@index([consultId, createdAt])
 }
 
 /// Outbox of seam events (ids and enums only). `seq` orders the feed (GET /api/seam/events);

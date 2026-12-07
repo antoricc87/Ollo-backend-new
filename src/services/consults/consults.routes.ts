@@ -3,6 +3,7 @@ import { verifyToken } from "../../utils/auth_token";
 import Util from "../../utils/response";
 import { ConsultError, PatientConsultService } from "../seam/phase1/consult.model";
 import EncounterService from "../encounter/model/encounter.model";
+import { cleanContent, ConsultThreadService, MAX_MESSAGE_CHARS } from "../seam/phase1/consultThread.model";
 
 /**
  * Patient consult requests (Phase 1) — patient token; identity ONLY from
@@ -47,6 +48,13 @@ export default class Routes {
     });
     this.app.get("/api/consults", verifyToken, handler("list consults", (p) => PatientConsultService.list(p), "Consults fetched"));
     this.app.get("/api/consults/:id", verifyToken, handler("fetch the consult", (p, req) => PatientConsultService.get(p, String(req.params.id)), "Consult fetched"));
+    // The consult's conversation with the doctor who picked it up (not Ollie, not the care-team chat).
+    this.app.get("/api/consults/:id/messages", verifyToken, handler("fetch the conversation", (p, req) => ConsultThreadService.patientThread(p, String(req.params.id)), "Messages fetched"));
+    this.app.post("/api/consults/:id/messages", verifyToken, async (req: any, res: Response) => {
+      const content = cleanContent(req.body?.content);
+      if (!content) return res.status(400).json(Util.error({}, `Write 1–${MAX_MESSAGE_CHARS} characters`));
+      return handler("send the message", (p) => ConsultThreadService.patientSend(p, String(req.params.id), content), "Message sent")(req, res);
+    });
     this.app.post("/api/consults/:id/cancel", verifyToken, handler("cancel the consult", (p, req) => PatientConsultService.cancel(p, String(req.params.id)), "Consult cancelled"));
   }
 
