@@ -40,6 +40,7 @@ import NotificationsRoutes from "./services/notifications/notifications.routes";
 import WaitlistRoutes from "./services/waitlist/waitlist.routes";
 import ConsultRoutes from "./services/consults/consults.routes";
 import { startSeamWebhookSender } from "./services/seam/events/seamEvents";
+import { initConsultRealtime } from "./services/realtime/consultRealtime";
 import { scheduleNotificationsSweep, startNotificationsWorker } from "./services/notifications/notifications.scheduler";
 import { removeLegacyRepeatables } from "./workers/config/jobQueque";
 require("dotenv").config();
@@ -138,6 +139,8 @@ class Server {
     this.includeRoutes();
     // Phase 1: delivers seam events to the clinician service (in dev too; off without CLINICIAN_SERVICE_URL + SEAM_WEBHOOK_SECRET).
     startSeamWebhookSender();
+    // WebSockets for the patient app's doctor chat (Socket.IO, path /realtime) — on the same HTTP server.
+    initConsultRealtime(this.http);
     if (process.env.NODE_ENV !== "development") {
       void removeLegacyRepeatables();
       scheduleAgentProactiveTick();

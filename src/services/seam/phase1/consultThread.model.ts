@@ -14,6 +14,7 @@ import prisma from "../../../utility/prismaClient";
 import { sendNow } from "../../notifications/notifications.service";
 import { emitSeamEvent, kickSeamWebhookSender } from "../events/seamEvents";
 import { ConsultError } from "./consult.model";
+import { emitConsultMessage, emitConsultRead } from "../../realtime/consultRealtime";
 
 export const MAX_MESSAGE_CHARS = 4000;
 
@@ -44,7 +45,8 @@ type ThreadRow = { id: string; patientId: string; status: ConsultStatus; claimed
 /** Read the thread and mark the other side's messages read (fetching = seeing them). */
 const readThread = async (c: ThreadRow, viewer: MessageSenderType): Promise<Thread> => {
   const other: MessageSenderType = viewer === "CLINICIAN" ? "PATIENT" : "CLINICIAN";
-  await prisma.consultMessage.updateMany({ where: { consultId: c.id, senderType: other, readAt: null }, data: { readAt: new Date() } });
+  const read = await prisma.consultMessage.updateMany({ where: { consultId: c.id, senderType: other, readAt: null }, data: { readAt: new Date() } });
+  if (read?.count) emitConsultRead(c.id, other);
   const rows = await prisma.consultMessage.findMany({ where: { consultId: c.id }, orderBy: { createdAt: "asc" }, take: 500 });
   return {
     consultId: c.id,
@@ -82,6 +84,7 @@ export class ConsultThreadService {
     const c = await this.forClaimer(clinicianId, consultId);
     if (!isThreadOpen(c.status)) throw new ConsultError(409, "This conversation is closed");
     const m = await prisma.consultMessage.create({ data: { consultId, senderType: "CLINICIAN", senderId: clinicianId, content } });
+    emitConsultMessage(consultId, toWire(m));
     await push({
       userId: c.patientId,
       kind: "consult_message",
@@ -110,6 +113,7 @@ export class ConsultThreadService {
       return created;
     });
     kickSeamWebhookSender();
+    emitConsultMessage(consultId, toWire(m)); // the patient's other devices
     return toWire(m);
   }
 }

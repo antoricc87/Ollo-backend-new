@@ -13,6 +13,7 @@ import { resolveProtocol } from "../../encounter/domain/protocols";
 import { bookingReason } from "../../encounter/domain/summary";
 import { emitSeamEvent, kickSeamWebhookSender } from "../events/seamEvents";
 import { activeGrant, isGrantActive, isLicensedFor } from "../grants";
+import { emitConsultStatus } from "../../realtime/consultRealtime";
 
 export const OPEN_STATUSES: ConsultStatus[] = ["WAITING", "CLAIMED", "IN_VISIT"];
 export const CONSULT_GRANT_DAYS = 30;
@@ -145,6 +146,7 @@ export class ConsultService {
       await emitSeamEvent("consult.claimed", { consultId: id, clinicianExternalId: caller.externalId }, tx);
     });
     kickSeamWebhookSender();
+    emitConsultStatus(id, "CLAIMED");
     await push({ userId: c.patientId, kind: "consult_claimed", title: "A doctor has picked up your check-in", body: "Open Ollo to talk with them.", route: `consults/${id}`, dedupeKey: `consult:${id}:claimed` });
     return this.loadWire(id);
   }
@@ -173,6 +175,7 @@ export class ConsultService {
       return row;
     });
     kickSeamWebhookSender();
+    emitConsultStatus(id, updated.status);
     if (updated.status === "EXPIRED") {
       await push({ userId: c.patientId, kind: "consult_expired", title: "No clinician was free, book a visit", body: "Open Ollo to book a visit.", route: "consults", dedupeKey: `consult:${id}:expired` });
     }
@@ -277,6 +280,7 @@ export class PatientConsultService {
       await emitSeamEvent("consult.status", { consultId: id, status: "CANCELLED", visitExternalId: null }, tx);
     });
     kickSeamWebhookSender();
+    emitConsultStatus(id, "CANCELLED");
     return this.get(patientId, id);
   }
 }
