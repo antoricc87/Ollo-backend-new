@@ -21,6 +21,7 @@ import { checkinModeFor, CheckinMode } from "../encounter/domain/mode";
 import encounterService, { CheckinThreadView } from "../encounter/model/encounter.model";
 import { historyComplete } from "../encounter/domain/stateMachine";
 import { turnEndNudge } from "./turnChecks";
+import { sameDayCard } from "./sameDayCard";
 import { needsConfirmation } from "../meal_analysis/mealBatch";
 
 /**
@@ -527,6 +528,19 @@ async function* runLoop(p: {
       verdict = lastResort({ ok: false, diagnosis: false, medicationAdvice: false, reassurance: false, missedRedFlag: false, lexical: [], quotes: [], reasons: "classifier unavailable — fallback used" });
     }
     for (const card of handoffCards) yield { type: "card", card };
+
+    /* ------------- same-day advice always comes with the card (c) ------------- */
+    // Decided in code from the reply the patient gets, not left to the model's wording.
+    if (!pinned && verdict.outcome !== "fallback") {
+      const card = await sameDayCard(patientId, threadId, text, cards).catch((e) => {
+        console.error("same-day card", e);
+        return null;
+      });
+      if (card) {
+        cards.push(card);
+        yield { type: "card", card };
+      }
+    }
 
     const flagged = [
       verdict.diagnosis && "diagnosis",

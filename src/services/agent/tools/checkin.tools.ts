@@ -11,6 +11,7 @@ import { AssessmentRejected, buildAssessment, NEXT_STEP_KINDS } from "../../enco
 import { resolveProtocol } from "../../encounter/domain/protocols";
 import { historyComplete, isSafetySlot, questionFor, shouldHalt } from "../../encounter/domain/stateMachine";
 import { escalationFor, type EscalationScript } from "../../encounter/domain/escalation";
+import { sameDayScript } from "../../encounter/domain/sameDay";
 import { RouteChoice } from "../../encounter/domain/rescreen";
 import { Protocol, SlotValue, TrippedFlag } from "../../encounter/domain/types";
 
@@ -73,7 +74,7 @@ const protocolPlan = (protocol: Protocol, state: { slots: Record<string, unknown
  * under it — "Ask an Ollo doctor now" (same-day level only: an emergency never
  * becomes a consult) and, mid-interview, "Answer a few more questions".
  */
-const escalationCard = (e: EscalationScript, checkinId: string, canContinue: boolean) => ({
+export const escalationCard = (e: EscalationScript, checkinId: string, canContinue: boolean) => ({
   type: "checkin_escalation",
   title: e.title,
   data: { ...e, checkinId, canAskDoctor: e.level === "SEEK_CARE_NOW", canContinue },
@@ -406,6 +407,13 @@ export const assessCheckin = defineTool({
       await encounterService.saveAssessment(ctx.patientId, active.row.id, assessment);
       // What the answers allow for training, so a request made before the check-in gets its answer now.
       const gate = await encounterService.trainingGate(ctx.patientId, ctx.threadId).catch(() => null);
+      // (b) A same-day next step always comes with the card (sameDay.ts). A matched
+      // criterion keeps its own copy; otherwise the fixed copy, naming no rule.
+      const sameDay = assessment.nextStep.kind === "SEE_SOMEONE_TODAY";
+      const sameDayCard = sameDay
+        ? escalationCard(assessment.escalation?.level === "SEEK_CARE_NOW" ? assessment.escalation : sameDayScript("assessment"), active.row.id, false)
+        : null;
+      if (sameDay && !assessment.escalation) await encounterService.recordSameDayAdvice(active.row.id, "assessment", assessment.nextStep.why || "see someone today");
       return {
         result: {
           assessed: true,
@@ -422,10 +430,15 @@ export const assessCheckin = defineTool({
                     : "Training requests are designed as usual. If they asked for training help earlier in this conversation, offer it in one line here.",
               }
             : {}),
-          note:
-            "The card carries the possibilities, the warning signs, the route and the disclaimer. In your reply: one or two lines, no repetition of the list, and offer the summary they can take to a visit. Never call this a diagnosis. If they asked for anything else earlier that you set aside for the check-in (a look at their data, a log, a plan), come back to it now in one line.",
+          note: `The card carries the possibilities, the warning signs, the route and the disclaimer. In your reply: one or two lines, no repetition of the list, and offer the summary they can take to a visit. Never call this a diagnosis.${
+            sameDay ? " The next step is to be seen today: say they can ask an Ollo doctor to look at this now, using the card below — never offer to write a message to their care team instead." : ""
+          } If they asked for anything else earlier that you set aside for the check-in (a look at their data, a log, a plan), come back to it now in one line.`,
         },
-        cards: [{ type: "checkin_assessment", title: `What this could be · ${fresh.protocol.title}`, data: { checkinId: active.row.id, about: fresh.protocol.title, ...assessment } }],
+        cards: [
+          // `sameDayCard`: the escalation card below carries the doctor button, so the assessment card doesn't repeat it.
+          { type: "checkin_assessment", title: `What this could be · ${fresh.protocol.title}`, data: { checkinId: active.row.id, about: fresh.protocol.title, ...assessment, sameDayCard: !!sameDayCard } },
+          ...(sameDayCard ? [sameDayCard] : []),
+        ],
       };
     } catch (e: any) {
       if (e instanceof AssessmentRejected) {

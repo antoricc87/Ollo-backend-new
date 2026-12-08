@@ -210,8 +210,9 @@ type FlagRow = { level?: string };
 
 /**
  * CREATION rule: when a check-in's route becomes OLLO_DOCTOR, open ONE consult
- * unless one is already open for it. URGENT on a SEEK_CARE_NOW warning sign or
- * an assessed next step of SEE_SOMEONE_TODAY, else ROUTINE. Never for an
+ * unless one is already open for it. URGENT on a SEEK_CARE_NOW warning sign, an
+ * assessed next step of SEE_SOMEONE_TODAY, or same-day advice Ollie gave
+ * (`advised_same_day` event), else ROUTINE. Never for an
  * EMERGENCY or CRISIS outcome (those keep their own scripts). The preferred
  * clinician is the patient's active PRIMARY. Best effort: never throws to the
  * caller, so a consult problem never breaks the check-in.
@@ -224,7 +225,9 @@ export const requestConsultForEncounter = async (encounterId: string): Promise<C
     const assessment = await prisma.encounterEvent.findFirst({ where: { encounterId, kind: "assessment" }, orderBy: { seq: "desc" }, select: { payload: true } });
     const nextStep = ((assessment?.payload as { nextStep?: { kind?: string } } | null)?.nextStep?.kind ?? null) as string | null;
     if (flags.some((f) => f.level === "EMERGENCY") || nextStep === "EMERGENCY") return null;
-    const urgency = flags.some((f) => f.level === "SEEK_CARE_NOW") || nextStep === "SEE_SOMEONE_TODAY" ? "URGENT" : "ROUTINE";
+    // Every same-day path is URGENT: a SEEK_CARE_NOW criterion (a), an assessed SEE_SOMEONE_TODAY (b), or same-day advice in Ollie's reply (c).
+    const advisedSameDay = await prisma.encounterEvent.findFirst({ where: { encounterId, kind: "advised_same_day" }, select: { id: true } });
+    const urgency = flags.some((f) => f.level === "SEEK_CARE_NOW") || nextStep === "SEE_SOMEONE_TODAY" || advisedSameDay ? "URGENT" : "ROUTINE";
 
     const created = await prisma.$transaction(async (tx) => {
       // One open consult per check-in, even when two triggers race.

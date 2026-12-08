@@ -1,3 +1,4 @@
+import { detectSameDayAdvice } from "../encounter/domain/sameDay";
 /**
  * End-of-turn checks: the reply is about to be sent — does it claim something
  * the turn did not do? Pure; the loop gathers the facts and applies at most ONE
@@ -189,4 +190,19 @@ export const turnEndNudge = (facts: TurnFacts): TurnNudge | null => {
     if (n) return n;
   }
   return null;
+};
+
+/* ------------------------ same-day advice → the card ------------------------ */
+
+/**
+ * (c) of the same-day ruling (encounter/domain/sameDay.ts): Ollie's final reply,
+ * during a check-in, advises same-day care and no card in this turn already
+ * offers a doctor. Returns the sentence that advised it, or null. Pure — the
+ * turn loop attaches the card and records the event. An emergency assessment
+ * keeps its own script.
+ */
+export const sameDayAdviceNeedingCard = (text: string, cards: { type: string; data?: any }[]): string | null => {
+  if (cards.some((c) => c.type === "checkin_escalation")) return null;
+  if (cards.some((c) => c.type === "checkin_assessment" && c.data?.nextStep?.kind === "EMERGENCY")) return null;
+  return detectSameDayAdvice(text);
 };

@@ -174,6 +174,18 @@ describe("creation from a check-in", () => {
     });
   });
 
+  it("same-day advice Ollie gave (advised_same_day, no criterion, no assessment) makes it URGENT", async () => {
+    mockPrisma.encounter.findUnique.mockResolvedValueOnce(enc());
+    mockPrisma.encounterEvent.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce({ id: "ev-1" });
+    mockPrisma.consultRequest.findFirst.mockResolvedValueOnce(null);
+    mockPrisma.careTeamMember.findFirst.mockResolvedValueOnce(null);
+    mockPrisma.patient.findUnique.mockResolvedValueOnce({ state: null });
+    mockPrisma.consultRequest.create.mockResolvedValueOnce({ id: "c-3" });
+    await requestConsultForEncounter("e-1");
+    expect(mockPrisma.encounterEvent.findFirst).toHaveBeenLastCalledWith({ where: { encounterId: "e-1", kind: "advised_same_day" }, select: { id: true } });
+    expect(mockPrisma.consultRequest.create.mock.calls[0][0].data).toMatchObject({ urgency: "URGENT" });
+  });
+
   it("ROUTINE by default; SEE_SOMEONE_TODAY makes it URGENT", async () => {
     mockPrisma.encounter.findUnique.mockResolvedValueOnce(enc());
     mockPrisma.encounterEvent.findFirst.mockResolvedValueOnce({ payload: { nextStep: { kind: "SEE_SOMEONE_TODAY" } } });

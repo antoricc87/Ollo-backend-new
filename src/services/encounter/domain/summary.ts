@@ -1,3 +1,4 @@
+import type { SameDayAdvice } from "./sameDay";
 import { OwnDataBlock, renderOwnData } from "./context";
 import { regionsKey, regionsLine } from "./bodyRegions";
 import { ownQuestions } from "./ownQuestions";
@@ -60,7 +61,8 @@ export const handout = (
   state: EncounterState,
   protocol: Protocol,
   patient: { firstName?: string | null; age?: number | null; sex?: string | null } = {},
-  ownData: OwnDataBlock[] = []
+  ownData: OwnDataBlock[] = [],
+  sameDay: SameDayAdvice[] = []
 ): string => {
   const who = [patient.firstName, patient.age ? `${patient.age}` : null, patient.sex].filter(Boolean).join(", ");
   const out: string[] = [];
@@ -78,6 +80,14 @@ export const handout = (
     out.push("");
     out.push("CRITERIA THE PATIENT MATCHED");
     for (const line of flagLines(state)) out.push(`- ${line}`);
+  }
+
+  if (sameDay.length) {
+    // No criterion behind these — said so, so nobody reads them as a matched rule.
+    out.push("");
+    out.push("SAME-DAY CARE ADVISED (no published criterion matched)");
+    for (const a of sameDay)
+      out.push(a.source === "assessment" ? `- The AI intake's assessment set the next step to "see someone today": ${a.said}` : `- The AI intake's reply advised same-day care: "${a.said}"`);
   }
 
   for (const line of renderOwnData(ownData)) out.push(line);

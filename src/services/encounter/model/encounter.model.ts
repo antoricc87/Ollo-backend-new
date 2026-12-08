@@ -16,6 +16,7 @@ import { buildPatientSnapshot } from "../../agent/context/snapshot";
 import { resolveProtocol } from "../domain/protocols";
 import { applyAnswer, historyComplete, isSafetySlot, markAsked, nextStep, open, questionFor, shouldHalt } from "../domain/stateMachine";
 import { bookingReason, handout, recapLines } from "../domain/summary";
+import type { SameDayAdvice } from "../domain/sameDay";
 import { EncounterState, emptyState, Protocol, Slot, SlotValue, TrippedFlag } from "../domain/types";
 import { calculateAgeFromDob } from "../../../utils/calculateAgefromDob";
 import { checkinModeFor } from "../domain/mode";
@@ -516,7 +517,8 @@ class EncounterService {
             : null,
         })
       : [];
-    const text = handout(state, protocol, { firstName: ctx.firstName, age: ctx.age, sex: ctx.sex }, ownData);
+    const sameDay = await this.sameDayAdvice(row.id).catch(() => [] as SameDayAdvice[]);
+    const text = handout(state, protocol, { firstName: ctx.firstName, age: ctx.age, sex: ctx.sex }, ownData, sameDay);
     return { text, bookingReason: bookingReason(protocol), state };
   }
 
@@ -863,6 +865,23 @@ class EncounterService {
   async escalationHeld(id: string): Promise<boolean> {
     const last = await prisma.encounterEvent.findFirst({ where: { encounterId: id, kind: { in: ["escalation_hold", "escalation_continue"] } }, orderBy: { seq: "desc" }, select: { kind: true } });
     return last?.kind === "escalation_hold";
+  }
+
+  /**
+   * Same-day care advised without a matched criterion (sameDay.ts paths b/c):
+   * the assessment's SEE_SOMEONE_TODAY, or Ollie's reply. Logged once per
+   * source and wording; the handout shows it and a consult from it is URGENT.
+   */
+  async recordSameDayAdvice(id: string, source: "model" | "assessment", said: string) {
+    const said_ = said.slice(0, 300);
+    const seen = await prisma.encounterEvent.findMany({ where: { encounterId: id, kind: "advised_same_day" }, select: { payload: true } });
+    if (seen.some((e) => (e.payload as any)?.source === source && (e.payload as any)?.said === said_)) return;
+    await logEvent(id, "advised_same_day", { source, said: said_ });
+  }
+
+  async sameDayAdvice(id: string): Promise<SameDayAdvice[]> {
+    const rows = await prisma.encounterEvent.findMany({ where: { encounterId: id, kind: "advised_same_day" }, orderBy: { seq: "asc" }, select: { payload: true, createdAt: true } });
+    return rows.map((r) => ({ at: r.createdAt.toISOString(), source: (r.payload as any)?.source === "assessment" ? "assessment" : "model", said: String((r.payload as any)?.said ?? "") }));
   }
 
   async askingFor(id: string): Promise<string | null> {
