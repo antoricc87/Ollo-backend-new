@@ -138,10 +138,19 @@ export type CheckinThreadView = {
   followUp?: { day: number };
   progress: { covered: number; total: number };
   historyComplete: boolean;
+  /**
+   * "Get my assessment" (Dec 8 2026): the history is covered AND Ollie's last
+   * reply is not waiting on an answer. While Ollie asks its own follow-up the
+   * button would be a second instruction beside the question.
+   */
+  canAssess: boolean;
   /** `body`: this question also shows the tappable figure (domain/bodyRegions.ts). */
   question: { slotKey: string; prompt: string; kind: string; options: { value: string; label: string }[] | null; range: [number, number] | null; body?: BodyQuestion | null } | null;
   disclaimer: string;
 };
+
+/** Ollie's reply ends by asking something (its last sentence is a question). */
+const endsWithQuestion = (text: string) => /\?["')\]]*\s*$/.test(text.trim());
 
 /** One word for where a check-in stands — the same reading in the chat header, the list and the summary. */
 const recordState = (row: { status: string; phase: string }, assessed: boolean): CheckinThreadView["state"] =>
@@ -958,6 +967,7 @@ class EncounterService {
           followUp: { day: awaiting.followUp.day },
           progress: { covered: 0, total: 0 },
           historyComplete: false,
+          canAssess: false,
           question: { slotKey: "followup", prompt: followUpAsk(awaiting.complaintTitle, awaiting.followUp.day, awaiting.unnamed ? awaiting.complaintText : null), kind: "single", options: FOLLOW_UP_CHOICES.map((c) => ({ value: c.value, label: c.label })), range: null },
           disclaimer: CHECKIN_DISCLAIMER,
         };
@@ -980,6 +990,11 @@ class EncounterService {
     // While an escalation waits for the patient's choice, nothing is asked (and no buttons are drawn).
     const held = active ? await this.escalationHeld(row.id) : false;
     const step = active && !held ? questionFor(state, protocol, await this.askingFor(row.id)) : null;
+    const covered = !held && historyComplete(state, protocol);
+    // Scoped: the thread is the one this patient's encounter lives in (found by patientId + threadId above).
+    const last = covered
+      ? await prisma.agentMessage.findFirst({ where: { threadId, role: "ASSISTANT", thread: { patientId } }, orderBy: { seq: "desc" }, select: { content: true } })
+      : null;
 
     return {
       id: row.id,
@@ -987,7 +1002,8 @@ class EncounterService {
       about: protocol.title,
       state: recordState(row, !!assessed),
       progress: { covered: required.filter((s) => answered(s.key) || state.askedKeys.indexOf(s.key) >= 0).length, total: required.length },
-      historyComplete: !held && historyComplete(state, protocol),
+      historyComplete: covered,
+      canAssess: covered && !endsWithQuestion(last?.content ?? ""),
       question:
         step && step.kind === "ask"
           ? { slotKey: step.slot.key, prompt: step.slot.prompt, kind: step.slot.kind, options: step.slot.options ?? null, range: step.slot.range ?? null, body: bodyFor(protocol.key, step.slot.key) }
