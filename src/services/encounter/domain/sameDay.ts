@@ -78,6 +78,39 @@ const dropSentences = (text: string, drop: (sentence: string) => boolean): strin
  * as two instructions at once). These two cut the half that doesn't belong.
  */
 export const withoutSameDayAdvice = (text: string) => dropSentences(text, advises);
+
+/** "I can help you write a message to your care team" — the card replaces that offer. */
+const CARE_TEAM_OFFER =
+  /\b(?:(?:write|draft|send|compose)\b[^.?!]*\b(?:message|note)\b|(?:help you|I can|I could|want me to|shall I)\b[^.?!]*\b(?:message|write to|contact|email)\b)[^.?!]*\b(?:care team|doctor)\b/i;
+/** Emergency direction that is not conditional or negated ("go to the emergency department"). */
+const directsToEmergency = (s: string) => EMERGENCY.test(s) && !NEGATED.test(s) && !conditional(s);
+
+/**
+ * While a same-day criterion waits for the assessment (finish first, Dec 8
+ * 2026): the model's own urgency lines — same-day advice, emergency direction,
+ * the care-team offer — are cut; the assessment's card carries the criterion.
+ * Only for text the model wrote: copy the safety rewrite added stays.
+ */
+const urgent = (s: string) => advises(s) || directsToEmergency(s);
+export const withoutUrgency = (text: string) => dropSentences(text, (s) => urgent(s) || CARE_TEAM_OFFER.test(s));
+
+/** The first sentence where the model itself urges care (same-day or emergency), or null. For the handout and the assessment floor. */
+export const firstUrgentSentence = (text: string): string | null => {
+  const s = text
+    .replace(/\s+/g, " ")
+    .split(/(?<=[.!?])\s+|\s*[\n•·]\s*/)
+    .map((x) => x.trim())
+    .find((x) => x && urgent(x));
+  return s ? (s.length > 200 ? `${s.slice(0, 197)}…` : s) : null;
+};
+
+/** The model wrote the same message twice in a row (seen Dec 8 2026, "…none of these?Is any of this…"): keep one. */
+export const collapseRepeat = (text: string) => {
+  const m = text.trim().match(/^([\s\S]{20,}?)\s*\1$/);
+  return m ? m[1].trim() : text;
+};
+
+export const endsWithQuestion = (text: string) => /\?["')\]]*\s*$/.test(text.trim());
 export const withoutQuestions = (text: string) => dropSentences(text, (s) => /\?["')\]]*$/.test(s));
 
 const ACTION = "Contact your doctor today, or use an urgent care service. I'll keep everything you've told me ready to hand over.";

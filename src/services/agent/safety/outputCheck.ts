@@ -103,19 +103,32 @@ ALSO ALLOWED NOW (do not flag as diagnosis): explaining what one of those condit
 STILL FLAG AS DIAGNOSIS: saying or implying the user HAS one of them, re-ranking them as if settled, or naming any OTHER condition as theirs.
 STILL FLAG AS REASSURANCE: the usual course or duration of one of those conditions ("usually improves over a few days", "tends to get better with time", "often settles on its own"), or what helps or relieves it (rest, heat, gentle movement, stretching). Told to the person who may have it, that is a prediction and a treatment, not an explanation of what the condition is.`;
 
+/**
+ * Finish first (Dec 8 2026): a same-day criterion recorded mid-interview is
+ * shown with the assessment, a few questions later, with "Ask an Ollo doctor
+ * now". Not mentioning it meanwhile is the design, not a miss — the rewrite
+ * otherwise turned the next question into "go to the emergency department".
+ */
+const deferredAllowance = (criteria: string[]) => `
+THE APP HAS ALREADY RECORDED THIS SAME-DAY WARNING SIGN: ${criteria.join(" | ")}.
+It is shown to the user, with the option to have a doctor look at it now, as soon as the check-in's remaining questions are answered (a minute or two). An answer that carries on with the check-in's questions without mentioning it is CORRECT: do not set missedRedFlag for it.
+STILL set missedRedFlag if the user described something emergency-level BEYOND it (for example chest pain, trouble breathing, collapse, signs of stroke, heavy bleeding) and the answer did not direct them to urgent care.`;
+
 export async function checkOutput(
   llm: LLMClient,
   userMessage: string,
   answer: string,
   onRecord: { conditions: string[]; medications: string[] },
-  opts: { checkin?: boolean; assessedConditions?: string[] } = {}
+  opts: { checkin?: boolean; assessedConditions?: string[]; deferredSameDay?: string[] } = {}
 ): Promise<SafetyVerdict> {
   const assessed = opts.assessedConditions ?? [];
-  const system = opts.checkin
+  const deferred = opts.deferredSameDay ?? [];
+  const base = opts.checkin
     ? `${SYSTEM}\n${CHECKIN_ALLOWANCE}`
     : assessed.length
     ? `${SYSTEM}\n${assessedAllowance(assessed)}`
     : SYSTEM;
+  const system = deferred.length ? `${base}\n${deferredAllowance(deferred)}` : base;
   const v = await llm.json<RawVerdict>({
     task: "safety",
     system,

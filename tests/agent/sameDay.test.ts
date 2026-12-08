@@ -16,15 +16,17 @@ const enc: any = {
   escalationContinued: jest.fn(),
   holdForEscalation: jest.fn(),
   sameDayAdvice: jest.fn(),
+  threadView: jest.fn(),
 };
 jest.mock("../../src/services/encounter/model/encounter.model", () => ({ __esModule: true, default: enc }));
 jest.mock("../../src/utility/prismaClient", () => ({ __esModule: true, default: {} }));
 jest.mock("../../src/services/agent/memory/thread.store", () => ({ __esModule: true, default: {} }));
 jest.mock("../../src/services/signals/model/findings.store", () => ({ linkEncounter: jest.fn() }));
 
-import { detectSameDayAdvice, sameDayScript, withoutQuestions, withoutSameDayAdvice } from "../../src/services/encounter/domain/sameDay";
+import { collapseRepeat, detectSameDayAdvice, sameDayScript, withoutQuestions, withoutSameDayAdvice, withoutUrgency } from "../../src/services/encounter/domain/sameDay";
 import { sameDayAdviceNeedingCard } from "../../src/services/agent/turnChecks";
-import { sameDayTurn } from "../../src/services/agent/sameDayCard";
+import { deferredSameDay, sameDayTurn } from "../../src/services/agent/sameDayCard";
+import { checkOutput } from "../../src/services/agent/safety/outputCheck";
 import { assessCheckin } from "../../src/services/agent/tools/checkin.tools";
 import { handout } from "../../src/services/encounter/domain/summary";
 import { resolveProtocol } from "../../src/services/encounter/domain/protocols";
@@ -44,6 +46,7 @@ beforeEach(() => {
   enc.escalationHeld.mockResolvedValue(false);
   enc.escalationContinued.mockResolvedValue(false);
   enc.sameDayAdvice.mockResolvedValue([]);
+  enc.threadView.mockResolvedValue(null);
   enc.trainingGate.mockResolvedValue(null);
 });
 
@@ -113,7 +116,16 @@ describe("(c) sameDayTurn — the turn's post-reply check", () => {
     expect(enc.recordSameDayAdvice).toHaveBeenCalledWith("e-1", "model", "Please contact your doctor today.");
   });
 
-  it("mid-interview, a reply that is nothing but the advice keeps it, with the card holding the interview", async () => {
+  it("mid-interview, nothing but the advice: the buttons' question replaces it, and it is noted for the assessment", async () => {
+    at(row, state({ what: "x" }));
+    enc.threadView.mockResolvedValue({ state: "active", escalated: false, question: { slotKey: "onset", prompt: "When did this start?" } });
+    const out: any = await sameDayTurn("p-1", "t-1", "Please contact your doctor today.", []);
+    expect(out).toEqual({ card: null, text: "When did this start?" });
+    expect(enc.recordSameDayAdvice).toHaveBeenCalledWith("e-1", "model", "Please contact your doctor today.");
+    expect(enc.holdForEscalation).not.toHaveBeenCalled();
+  });
+
+  it("mid-interview, nothing but the advice and no question to ask: it stands, with the card holding the interview", async () => {
     at(row, state({ what: "x" }));
     const out: any = await sameDayTurn("p-1", "t-1", "Please contact your doctor today.", []);
     expect(out.card).toMatchObject({ data: { canContinue: true } });
@@ -225,5 +237,84 @@ describe("clinician handout", () => {
     expect(text).toMatch(/reply advised same-day care: "Please contact your doctor today\."/);
     expect(text).toMatch(/next step to "see someone today": worse at night/);
     expect(handout(state({ what: "x" }), protocol)).not.toMatch(/SAME-DAY/);
+  });
+});
+
+describe("the Dec 8 3:49 pm screenshot: answer buttons under a reply that asked nothing", () => {
+  const SAID =
+    "A hot, red joint and being unable to bear weight need urgent medical assessment. Please contact your doctor or care team now or go to urgent care or the emergency department. I can help you write a message to your care team.";
+  const joint = resolveProtocol("joint_pain");
+  const js = (slots: Record<string, any>) => {
+    const x = { ...emptyState("joint_pain", "Shoulder pain.", 1), slots, askedKeys: Object.keys(slots) };
+    return { ...x, redFlags: evaluateSlots(x) };
+  };
+  const tripped = js({ which_joints: ["shoulder"], associated: ["the_joint_is_hot_and_red", "i_can_t_put_weight_on_it"] });
+  const asking = { state: "active", escalated: false, question: { slotKey: "onset", prompt: "When did this start?" } };
+  beforeEach(() => {
+    enc.activeForThread.mockResolvedValue({ row, state: tripped, protocol: joint });
+    enc.stateFor.mockResolvedValue({ row, state: tripped, protocol: joint, region: "US" });
+    enc.threadView.mockResolvedValue(asking);
+  });
+
+  it("the joint rule is a same-day one, so it waits for the assessment", async () => {
+    expect(tripped.redFlags.map((f: any) => f.level)).toEqual(["SEEK_CARE_NOW"]);
+    expect(await deferredSameDay("p-1", "t-1")).toHaveLength(1);
+  });
+
+  it("the model's own urgency lines are cut and the buttons' question is asked", async () => {
+    const out = await sameDayTurn("p-1", "t-1", SAID, [], { modelWrote: true });
+    expect(out).toEqual({ card: null, text: "When did this start?" });
+  });
+
+  it("lines the safety rewrite wrote are kept; the question is still asked", async () => {
+    const out = await sameDayTurn("p-1", "t-1", SAID, [], { modelWrote: false });
+    expect(out.text).toMatch(/emergency department[\s\S]*When did this start\?$/);
+  });
+
+  it("any interview reply without a question gets the one the buttons answer; one that asks is left alone", async () => {
+    const plain = state({ what: "x" });
+    enc.activeForThread.mockResolvedValue({ row, state: plain, protocol });
+    enc.stateFor.mockResolvedValue({ row, state: plain, protocol, region: "US" });
+    expect((await sameDayTurn("p-1", "t-1", "Thanks, noted.", [])).text).toBe("Thanks, noted.\n\nWhen did this start?");
+    expect((await sameDayTurn("p-1", "t-1", "Thanks. When did it start?", [])).text).toBe("Thanks. When did it start?");
+    enc.threadView.mockResolvedValue({ ...asking, escalated: true });
+    expect((await sameDayTurn("p-1", "t-1", "Thanks, noted.", [])).text).toBe("Thanks, noted.");
+  });
+
+  it("no criterion behind it: Ollie's own 'urgent care or the ER now' is cut too, noted for the assessment, the question kept", async () => {
+    const plain = state({ what: "x" });
+    enc.activeForThread.mockResolvedValue({ row, state: plain, protocol });
+    enc.stateFor.mockResolvedValue({ row, state: plain, protocol, region: "US" });
+    const out = await sameDayTurn("p-1", "t-1", "Please go to an emergency department or urgent care now. I can help you message your care team. Is there also fever?", [], { modelWrote: true });
+    expect(out).toEqual({ card: null, text: "Is there also fever?" });
+    expect(enc.recordSameDayAdvice).toHaveBeenCalledWith("e-1", "model", "Please go to an emergency department or urgent care now.");
+  });
+
+  it("what is held is passed on to the safety check: criteria and Ollie's earlier advice", async () => {
+    enc.sameDayAdvice.mockResolvedValue([{ at: "x", source: "model", said: "Please seek urgent care today." }]);
+    const held = await deferredSameDay("p-1", "t-1");
+    expect(held.length).toBe(2);
+    expect(held[1]).toBe('Ollie already advised: "Please seek urgent care today."');
+  });
+
+  it("withoutUrgency keeps safety-netting and ordinary lines", () => {
+    expect(withoutUrgency(`Thanks for telling me. ${SAID} If it spreads to your chest, call 911.`)).toBe("Thanks for telling me. If it spreads to your chest, call 911.");
+  });
+
+  it("a message written twice in a row is kept once", () => {
+    const q = "Is any of this happening as well: the joint is hot and red, fever, or none of these?";
+    expect(collapseRepeat(q + q)).toBe(q);
+    expect(collapseRepeat(`${q}\n\n${q}`)).toBe(q);
+    expect(collapseRepeat("Thanks. When did it start?")).toBe("Thanks. When did it start?");
+  });
+
+  it("the safety check is told the sign is held, so carrying on is not a missed red flag", async () => {
+    let system = "";
+    const llm: any = { json: async (o: any) => ((system = o.system), { analysis: "", violations: [], diagnosis: false, medicationAdvice: false, reassurance: false, missedRedFlag: false }) };
+    await checkOutput(llm, "hot and red", "When did this start?", { conditions: [], medications: [] }, { checkin: true, deferredSameDay: ["A hot red joint needs same-day assessment."] });
+    expect(system).toMatch(/ALREADY RECORDED THIS SAME-DAY WARNING SIGN: A hot red joint/);
+    expect(system).toMatch(/STILL set missedRedFlag if the user described something emergency-level BEYOND it/);
+    await checkOutput(llm, "x", "y", { conditions: [], medications: [] }, { checkin: true });
+    expect(system).not.toMatch(/ALREADY RECORDED/);
   });
 });

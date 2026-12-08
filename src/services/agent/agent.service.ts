@@ -21,7 +21,8 @@ import { checkinModeFor, CheckinMode } from "../encounter/domain/mode";
 import encounterService, { CheckinThreadView } from "../encounter/model/encounter.model";
 import { historyComplete } from "../encounter/domain/stateMachine";
 import { turnEndNudge } from "./turnChecks";
-import { sameDayTurn } from "./sameDayCard";
+import { deferredSameDay, sameDayTurn } from "./sameDayCard";
+import { collapseRepeat } from "../encounter/domain/sameDay";
 import { needsConfirmation } from "../meal_analysis/mealBatch";
 
 /**
@@ -468,6 +469,7 @@ async function* runLoop(p: {
     if (!draft.trim()) {
       draft = steps >= MAX_STEPS ? "I got a bit lost pulling that together — can you ask me in a smaller piece?" : "I didn't manage to put an answer together. Could you rephrase?";
     }
+    draft = collapseRepeat(draft);
     // Fixed copy wins over whatever the model wrote — see ToolOutcome.pinnedAnswer.
     if (pinned) draft = pinned;
 
@@ -479,7 +481,9 @@ async function* runLoop(p: {
     let verdict: SafetyVerdict;
     let text = draft;
     const handoffCards: Card[] = [];
-    const recheck = (answer: string) => checkOutput(llm, p.safetyContext, answer, onRecord, { checkin, assessedConditions: mode.assessedConditions });
+    // A same-day sign held for the assessment (finish first) is not a "missed red flag" mid-interview.
+    const deferred = pinned ? [] : await deferredSameDay(patientId, threadId).catch(() => [] as string[]);
+    const recheck = (answer: string) => checkOutput(llm, p.safetyContext, answer, onRecord, { checkin, assessedConditions: mode.assessedConditions, deferredSameDay: deferred });
     // No wording passed: state what the turn read, or — having read nothing — decline.
     const lastResort = (v: SafetyVerdict): SafetyVerdict => {
       // A missed emergency is not answered with a list of lab values.
@@ -532,7 +536,7 @@ async function* runLoop(p: {
     /* ---- same-day advice always comes with the card (c); card turn or question turn, never both ---- */
     // Decided in code from the reply the patient gets, not left to the model's wording.
     if (!pinned && verdict.outcome !== "fallback") {
-      const turn = await sameDayTurn(patientId, threadId, text, cards).catch((e) => {
+      const turn = await sameDayTurn(patientId, threadId, text, cards, { modelWrote: verdict.outcome === "pass" }).catch((e) => {
         console.error("same-day card", e);
         return null;
       });
