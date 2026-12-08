@@ -1,6 +1,11 @@
 import { Response } from "express";
 import Util from "../../../utils/response";
 import EncounterService from "../model/encounter.model";
+import threadStore from "../../agent/memory/thread.store";
+import { sameDayCardOnEnd } from "../../agent/tools/checkin.tools";
+
+/** What Ollie says above the card when they stop before the assessment with a same-day sign on record. */
+const SAME_DAY_ON_END = "Before you go: something you told me is worth having looked at today. An Ollo doctor can see what you've answered so far.";
 
 /** Patient identity always comes from the verified token — never from the body. */
 
@@ -124,7 +129,16 @@ class EncounterHandler {
     try {
       const result = await EncounterService.pause(id, request.params.encounterId);
       if (!result) return response.status(404).json(Util.error({}, "Check-in not found"));
-      return response.status(200).json(Util.success({ id: result.id, status: result.status }, "Check-in paused"));
+      // Stopped before the assessment with a same-day sign on record (finish-first, Dec 8 2026):
+      // the card goes into their conversation so nobody leaves without it.
+      const card = await sameDayCardOnEnd(id, result.id).catch((e) => {
+        console.error("same-day card on end", e);
+        return null;
+      });
+      const [message] = card && result.threadId
+        ? await threadStore.append(result.threadId, [{ role: "ASSISTANT", content: SAME_DAY_ON_END, cards: [card], meta: { source: "checkin_end" } }])
+        : [];
+      return response.status(200).json(Util.success({ id: result.id, status: result.status, message: message ?? null }, "Check-in paused"));
     } catch (error) {
       console.error("Error pausing check-in", error);
       return response.status(400).json(Util.error({ error }, "Could not pause the check-in"));

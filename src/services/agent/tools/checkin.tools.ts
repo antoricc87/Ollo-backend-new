@@ -90,6 +90,18 @@ const ESCALATION_NOTE = (e: EscalationScript, interview = true) =>
       : "Do not offer to write a message to their care team."
   } Ask NO interview question this turn — nothing else with a question mark.`;
 
+/**
+ * A same-day (SEEK_CARE_NOW) criterion mid-interview: finish first (user ruling,
+ * Dec 8 2026). Escalating after two questions sent doctors a check-in with
+ * nothing in it. The criterion is on record; the assessment's card carries it
+ * with "Ask an Ollo doctor now"; End before that shows the card (sameDayOnEnd).
+ * EMERGENCY still interrupts at once.
+ */
+export const SAME_DAY_FOLLOW_UPS = 2;
+const SAME_DAY_DEFERRED_NOTE =
+  "A same-day warning sign is on record. Do NOT mention it, urgency, or being seen yet — finish the questions so the doctor gets the full picture; the assessment's card carries it. Keep going exactly as below.";
+export const sameDayPending = (e: EscalationScript | null) => e?.level === "SEEK_CARE_NOW";
+
 const ESCALATION_WAITING_NOTE =
   "Recorded. The warning sign they matched earlier still stands, and they have not chosen yet: ask nothing from the interview. In one or two lines, acknowledge what they said and point to the card's two choices — ask an Ollo doctor now, or answer a few more questions. If they clearly say they want to carry on with the questions, call continue_after_escalation.";
 
@@ -187,8 +199,9 @@ export const startCheckin = defineTool({
     const protocol = resolveProtocol(started.complaintKey);
     const plan = active ? protocolPlan(protocol, active.state) : null;
 
-    // Their opening words already matched a criterion: the interview holds until they choose, as in record_checkin.
-    if (started.escalation && active && !shouldHalt(active.state.redFlags)) {
+    // Their opening words already matched an EMERGENCY criterion: the interview holds until they choose, as in record_checkin.
+    // A same-day one waits for the assessment (SAME_DAY_DEFERRED_NOTE).
+    if (started.escalation && !sameDayPending(started.escalation) && active && !shouldHalt(active.state.redFlags)) {
       await encounterService.holdForEscalation(started.id);
       return {
         result: {
@@ -211,8 +224,7 @@ export const startCheckin = defineTool({
         ...(plan ?? {}),
         trippedNow: flagView(active?.state.redFlags ?? []),
         escalation: started.escalation,
-        note:
-          "FIRST record everything their messages so far already answer (record_checkin, same turn) — never ask what they have told you. Then ask ONE question in your reply: `askNext`, the way its `how` says. Use what you already know (record, medications, labs) instead of asking. assess_checkin when the history is covered.",
+        note: `${sameDayPending(started.escalation) ? `${SAME_DAY_DEFERRED_NOTE} ` : ""}FIRST record everything their messages so far already answer (record_checkin, same turn) — never ask what they have told you. Then ask ONE question in your reply: \`askNext\`, the way its \`how\` says. Use what you already know (record, medications, labs) instead of asking. assess_checkin when the history is covered.`,
       },
     };
   },
@@ -298,8 +310,10 @@ export const recordCheckin = defineTool({
      * (threadView reads the same hold) until they choose on the card — an
      * Ollo doctor now, or a few more questions (continue_after_escalation).
      */
-    if (newFlags.length && escalation) await encounterService.holdForEscalation(active.row.id);
-    const held = newFlags.length > 0 || (await encounterService.escalationHeld(active.row.id));
+    const deferred = sameDayPending(escalation);
+    const interrupts = newFlags.length > 0 && !!escalation && !deferred;
+    if (interrupts) await encounterService.holdForEscalation(active.row.id);
+    const held = interrupts || (await encounterService.escalationHeld(active.row.id));
     if (held) {
       const plan = protocolPlan(after.protocol, after.state, asking);
       return {
@@ -310,13 +324,16 @@ export const recordCheckin = defineTool({
           askNext: null,
           historyComplete: plan.historyComplete,
           matchedNow: flagView(newFlags),
-          escalation: newFlags.length ? escalation : null,
-          note: newFlags.length ? ESCALATION_NOTE(escalation) : ESCALATION_WAITING_NOTE,
+          escalation: interrupts ? escalation : null,
+          note: interrupts ? ESCALATION_NOTE(escalation!) : ESCALATION_WAITING_NOTE,
         },
-        cards: newFlags.length && escalation ? [escalationCard(escalation, active.row.id, true)] : [],
+        cards: interrupts ? [escalationCard(escalation!, active.row.id, true)] : [],
       };
     }
 
+    // With a same-day sign waiting, Ollie's own follow-ups are capped so the card isn't held back long.
+    const ownCap = deferred ? SAME_DAY_FOLLOW_UPS : MAX_OWN_QUESTIONS;
+    const ownLeft = Math.max(0, ownQuestionsLeft(after.state as any) - (MAX_OWN_QUESTIONS - ownCap));
     return {
       result: {
         recorded: answers.length - unplaced.length + own.added,
@@ -325,13 +342,13 @@ export const recordCheckin = defineTool({
         ...protocolPlan(after.protocol, after.state, asking),
         matchedNow: flagView(newFlags),
         escalation: null,
-        note: historyComplete(after.state as any, after.protocol)
-          ? ownQuestionsLeft(after.state as any) > 0
-            ? `The standard questions are covered. Now YOUR follow-ups: you have asked ${MAX_OWN_QUESTIONS - ownQuestionsLeft(after.state as any)} of up to ${MAX_OWN_QUESTIONS}. Ask the ONE question a careful clinician would ask next, given where it is, how it is behaving and what is on this person's record — it must be the last sentence of your message. On their reply, record it with \`followUp: {answer}\` (the question is taken from your message). If nothing more would change what you say, call assess_checkin now instead.`
+        note: (deferred ? `${SAME_DAY_DEFERRED_NOTE} ` : "") + (historyComplete(after.state as any, after.protocol)
+          ? ownLeft > 0
+            ? `The standard questions are covered. Now YOUR follow-ups: you have asked ${ownCap - ownLeft} of up to ${ownCap}. Ask the ONE question a careful clinician would ask next, given where it is, how it is behaving and what is on this person's record — it must be the last sentence of your message. On their reply, record it with \`followUp: {answer}\` (the question is taken from your message). If nothing more would change what you say, call assess_checkin now instead.`
             : "Your follow-ups are used up — call assess_checkin now rather than asking anything else."
           : unplaced.length
           ? "Something could not be recorded (see `unplaced`): if they did answer it, record it again with their own words as `text` — do not ask it a second time. Then ask ONE question: `askNext`, the way its `how` says."
-          : "Ask ONE question in this reply: `askNext`, the way its `how` says. Nothing else with a question mark.",
+          : "Ask ONE question in this reply: `askNext`, the way its `how` says. Nothing else with a question mark."),
       },
       cards: [],
     };
@@ -457,6 +474,19 @@ export const assessCheckin = defineTool({
   },
 });
 
+/**
+ * Stopping before the assessment with a same-day sign on record (finish-first,
+ * Dec 8 2026): nobody leaves without the card. Null for an emergency or crisis
+ * (their scripts already showed), or once an assessment exists (it carried it).
+ */
+export const sameDayCardOnEnd = async (patientId: string, id: string) => {
+  const fresh = await encounterService.stateFor(patientId, id);
+  if (!fresh || shouldHalt(fresh.state.redFlags) || fresh.state.redFlags.some((f) => f.level === "EMERGENCY")) return null;
+  if (await encounterService.hasAssessment(id)) return null;
+  const e = fresh.state.redFlags.length ? escalationFor(fresh.state.redFlags, fresh.region) : null;
+  return sameDayPending(e) ? escalationCard(e!, id, false) : null;
+};
+
 export const endCheckin = defineTool({
   name: "end_checkin",
   description:
@@ -467,11 +497,14 @@ export const endCheckin = defineTool({
     const active = await encounterService.activeForThread(ctx.patientId, ctx.threadId);
     if (!active) return { result: NO_CHECKIN };
     await encounterService.pause(ctx.patientId, active.row.id);
+    const card = await sameDayCardOnEnd(ctx.patientId, active.row.id);
     return {
+      cards: card ? [card] : [],
       result: {
         ended: true,
         about: active.protocol.title,
-        note: "Ended; nothing else to say about it (no 'paused', 'saved', 'recorded'). Now answer what they asked. A training request goes to the design tools, which keep it general and lighter because the screening was not finished — say that once, in one line, and never that a check-in or a clinician has to come first.",
+        ...(card ? { sameDayCard: true } : {}),
+        note: (card ? "A same-day warning sign they matched is on the card below: say so in one line and point to it (they can ask an Ollo doctor now). " : "") + "Ended; nothing else to say about it (no 'paused', 'saved', 'recorded'). Now answer what they asked. A training request goes to the design tools, which keep it general and lighter because the screening was not finished — say that once, in one line, and never that a check-in or a clinician has to come first.",
       },
     };
   },

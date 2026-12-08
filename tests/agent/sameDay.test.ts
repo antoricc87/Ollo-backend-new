@@ -104,13 +104,20 @@ describe("(c) sameDayTurn — the turn's post-reply check", () => {
     enc.stateFor.mockResolvedValue({ row: r, state: st, protocol, region: "US" });
   };
 
-  it("mid-interview, no rule tripped: the card holds the interview and the question is cut from the reply", async () => {
+  it("mid-interview, no rule tripped: the same-day line is cut, noted for the assessment, no card, no hold", async () => {
     at(row, state({ what: "x" }));
     const out: any = await sameDayTurn("p-1", "t-1", "Thanks. Please contact your doctor today. When did it start?", []);
-    expect(out.card).toMatchObject({ type: "checkin_escalation", data: { checkinId: "e-1", canAskDoctor: true, canContinue: true, criteria: [] } });
-    expect(out.text).toBe("Thanks. Please contact your doctor today.");
-    expect(enc.holdForEscalation).toHaveBeenCalledWith("e-1");
+    expect(out.card).toBeNull();
+    expect(out.text).toBe("Thanks. When did it start?");
+    expect(enc.holdForEscalation).not.toHaveBeenCalled();
     expect(enc.recordSameDayAdvice).toHaveBeenCalledWith("e-1", "model", "Please contact your doctor today.");
+  });
+
+  it("mid-interview, a reply that is nothing but the advice keeps it, with the card holding the interview", async () => {
+    at(row, state({ what: "x" }));
+    const out: any = await sameDayTurn("p-1", "t-1", "Please contact your doctor today.", []);
+    expect(out.card).toMatchObject({ data: { canContinue: true } });
+    expect(enc.holdForEscalation).toHaveBeenCalledWith("e-1");
   });
 
   it("after the assessment: the card without continue, the reply untouched", async () => {

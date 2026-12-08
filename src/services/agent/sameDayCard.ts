@@ -12,12 +12,14 @@ const cut = (text: string, f: (t: string) => string) => f(text) || text;
 /**
  * The post-reply check of a check-in turn (sameDay.ts). Same-day advice always
  * comes with the card (path c), and a reply is either a card turn or a
- * question turn, never both (Dec 8 2026):
+ * question turn, never both, and same-day care waits for the end of the
+ * interview (Dec 8 2026):
  *  - a card that holds the interview (this turn's, or the one added here)
  *    takes the questions out of the reply: they choose on the card first;
- *  - once they chose "Answer a few more questions", same-day wording in the
- *    remaining questions is cut, not carded — the card comes back with the
- *    assessment, which cannot step down from same-day (assess_checkin).
+ *  - mid-interview, same-day wording is cut, not carded — the card comes with
+ *    the assessment, which cannot step down from same-day (assess_checkin), or
+ *    when they stop early (sameDayCardOnEnd). Only a reply that would be empty
+ *    without it still gets the card, holding the interview.
  * A matched SEEK_CARE_NOW criterion gets its own copy; with none, the fixed
  * copy and an `advised_same_day` event for the clinician handout. Never for an
  * emergency or a crisis halt.
@@ -41,12 +43,15 @@ export async function sameDayTurn(patientId: string, threadId: string, text: str
     if (script !== tripped) await encounterService.recordSameDayAdvice(id, "model", said);
     return { card: escalationCard(script, id, false) as Card, text };
   }
+  // Finish first (Dec 8 2026): mid-interview, same-day wording waits for the assessment.
+  // It is cut from the reply and, with no criterion behind it, noted — the assessment
+  // cannot step down from it, so its card brings it back with "Ask an Ollo doctor now".
   const held = await encounterService.escalationHeld(id);
-  if (!held && (await encounterService.escalationContinued(id))) {
+  if (script !== tripped) await encounterService.recordSameDayAdvice(id, "model", said);
+  if (!held) {
     const rest = withoutSameDayAdvice(text);
     if (rest) return { card: null, text: rest };
   }
-  if (script !== tripped) await encounterService.recordSameDayAdvice(id, "model", said);
   if (!held) await encounterService.holdForEscalation(id);
   return { card: escalationCard(script, id, true) as Card, text: cut(text, withoutQuestions) };
 }
