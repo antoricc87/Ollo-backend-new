@@ -49,15 +49,36 @@ export const detectSameDayAdvice = (text: string): string | null => {
     .split(/(?<=[.!?])\s+|\s*[\n•·]\s*/)
     .map((s) => s.trim())
     .filter(Boolean);
-  const conditional = (s: string) => CONDITIONAL.test(s.replace(NOT_A_CONDITION, ""));
   // A reply that sends them to emergency care now is past same-day: no consult beside it.
   if (sentences.some((s) => EMERGENCY.test(s) && !NEGATED.test(s) && !conditional(s))) return null;
-  for (const s of sentences) {
-    if (EMERGENCY.test(s) || NEGATED.test(s) || conditional(s)) continue;
-    if (ADVICE.some((re) => re.test(s))) return s.length > 200 ? `${s.slice(0, 197)}…` : s;
-  }
-  return null;
+  const s = sentences.find(advises);
+  return s ? (s.length > 200 ? `${s.slice(0, 197)}…` : s) : null;
 };
+
+const conditional = (s: string) => CONDITIONAL.test(s.replace(NOT_A_CONDITION, ""));
+/** One sentence that advises same-day care (not conditional, negated or emergency). */
+const advises = (s: string) => !EMERGENCY.test(s) && !NEGATED.test(s) && !conditional(s) && ADVICE.some((re) => re.test(s));
+
+/** `text` without the sentences `drop` matches; line breaks kept, emptied lines collapsed. */
+const dropSentences = (text: string, drop: (sentence: string) => boolean): string =>
+  text
+    .split("\n")
+    .map((line) => {
+      const parts = line.split(/(?<=[.!?])\s+/);
+      const kept = parts.filter((p) => !p.trim() || !drop(p.trim().replace(/^[•·*-]\s*/, "")));
+      return kept.length === parts.length ? line : kept.join(" ").trim();
+    })
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+
+/**
+ * A reply is either a card turn or a question turn, never both (Dec 8 2026:
+ * "Worth being seen today" under "Does the pain come on with activity?" read
+ * as two instructions at once). These two cut the half that doesn't belong.
+ */
+export const withoutSameDayAdvice = (text: string) => dropSentences(text, advises);
+export const withoutQuestions = (text: string) => dropSentences(text, (s) => /\?["')\]]*$/.test(s));
 
 const ACTION = "Contact your doctor today, or use an urgent care service. I'll keep everything you've told me ready to hand over.";
 

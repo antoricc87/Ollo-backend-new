@@ -862,6 +862,11 @@ class EncounterService {
     return true;
   }
 
+  /** They have already chosen "Answer a few more questions" on this check-in. */
+  async escalationContinued(id: string): Promise<boolean> {
+    return !!(await prisma.encounterEvent.findFirst({ where: { encounterId: id, kind: "escalation_continue" }, select: { id: true } }));
+  }
+
   async escalationHeld(id: string): Promise<boolean> {
     const last = await prisma.encounterEvent.findFirst({ where: { encounterId: id, kind: { in: ["escalation_hold", "escalation_continue"] } }, orderBy: { seq: "desc" }, select: { kind: true } });
     return last?.kind === "escalation_hold";

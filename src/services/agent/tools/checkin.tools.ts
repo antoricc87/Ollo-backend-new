@@ -343,6 +343,9 @@ export const recordCheckin = defineTool({
  * interview holds until the patient chooses. This is the choice to carry on —
  * the doctor then gets a fuller pre-screen. The escalation still stands.
  */
+const AFTER_CONTINUE =
+  "They chose the questions: from here on each reply is just the question — do not repeat the warning, the same-day advice or the card (it comes back with the assessment, and same-day wording mid-interview is cut). The warning still stands: never soften it or say it no longer applies.";
+
 export const continueAfterEscalation = defineTool({
   name: "continue_after_escalation",
   description:
@@ -359,8 +362,8 @@ export const continueAfterEscalation = defineTool({
         continued: true,
         ...plan,
         note: plan.historyComplete
-          ? "The standard questions are covered. Ask your ONE most useful follow-up, or call assess_checkin. The warning sign they matched still stands: do not soften it or say it no longer applies."
-          : "Carry on: ask ONE question in this reply, `askNext`, the way its `how` says. The warning sign they matched still stands: do not soften it or say it no longer applies.",
+          ? `The standard questions are covered. Ask your ONE most useful follow-up, or call assess_checkin. ${AFTER_CONTINUE}`
+          : `Carry on: ask ONE question in this reply, \`askNext\`, the way its \`how\` says. ${AFTER_CONTINUE}`,
       },
     };
   },
@@ -404,6 +407,10 @@ export const assessCheckin = defineTool({
 
     try {
       const assessment = buildAssessment(input as any, fresh.state, fresh.protocol, fresh.region);
+      // Same-day care advised during the interview (sameDay.ts c) holds at the end: the
+      // assessment cannot step down from it, so the card comes back with the result.
+      if (!["EMERGENCY", "SEE_SOMEONE_TODAY"].includes(assessment.nextStep.kind) && (await encounterService.sameDayAdvice(active.row.id)).some((a) => a.source === "model"))
+        assessment.nextStep = { ...assessment.nextStep, kind: "SEE_SOMEONE_TODAY" };
       await encounterService.saveAssessment(ctx.patientId, active.row.id, assessment);
       // What the answers allow for training, so a request made before the check-in gets its answer now.
       const gate = await encounterService.trainingGate(ctx.patientId, ctx.threadId).catch(() => null);

@@ -13,15 +13,18 @@ const enc: any = {
   trainingGate: jest.fn(),
   recordSameDayAdvice: jest.fn(),
   escalationHeld: jest.fn(),
+  escalationContinued: jest.fn(),
+  holdForEscalation: jest.fn(),
+  sameDayAdvice: jest.fn(),
 };
 jest.mock("../../src/services/encounter/model/encounter.model", () => ({ __esModule: true, default: enc }));
 jest.mock("../../src/utility/prismaClient", () => ({ __esModule: true, default: {} }));
 jest.mock("../../src/services/agent/memory/thread.store", () => ({ __esModule: true, default: {} }));
 jest.mock("../../src/services/signals/model/findings.store", () => ({ linkEncounter: jest.fn() }));
 
-import { detectSameDayAdvice, sameDayScript } from "../../src/services/encounter/domain/sameDay";
+import { detectSameDayAdvice, sameDayScript, withoutQuestions, withoutSameDayAdvice } from "../../src/services/encounter/domain/sameDay";
 import { sameDayAdviceNeedingCard } from "../../src/services/agent/turnChecks";
-import { sameDayCard } from "../../src/services/agent/sameDayCard";
+import { sameDayTurn } from "../../src/services/agent/sameDayCard";
 import { assessCheckin } from "../../src/services/agent/tools/checkin.tools";
 import { handout } from "../../src/services/encounter/domain/summary";
 import { resolveProtocol } from "../../src/services/encounter/domain/protocols";
@@ -33,11 +36,14 @@ const state = (slots: Record<string, any> = {}) => {
   const s = { ...emptyState("general_unwell", "Feeling unwell.", 1), slots, askedKeys: Object.keys(slots) };
   return { ...s, redFlags: evaluateSlots(s) };
 };
-const row = { id: "e-1" };
+const row = { id: "e-1", phase: "HISTORY" };
+const assessed = { id: "e-1", phase: "ROUTE" };
 
 beforeEach(() => {
   jest.clearAllMocks();
   enc.escalationHeld.mockResolvedValue(false);
+  enc.escalationContinued.mockResolvedValue(false);
+  enc.sameDayAdvice.mockResolvedValue([]);
   enc.trainingGate.mockResolvedValue(null);
 });
 
@@ -92,35 +98,76 @@ describe("detectSameDayAdvice", () => {
   });
 });
 
-describe("(c) sameDayCard — the turn's post-reply check", () => {
-  it("no rule tripped: the card (doctor button, no continue) + an advised_same_day event", async () => {
-    enc.activeForThread.mockResolvedValue({ row, state: state({ what: "x" }), protocol });
-    enc.stateFor.mockResolvedValue({ row, state: state({ what: "x" }), protocol, region: "US" });
-    const card: any = await sameDayCard("p-1", "t-1", "Thanks. Please contact your doctor today. When did it start?", []);
-    expect(card).toMatchObject({ type: "checkin_escalation", data: { checkinId: "e-1", canAskDoctor: true, canContinue: false, criteria: [] } });
+describe("(c) sameDayTurn — the turn's post-reply check", () => {
+  const at = (r: any, st: any) => {
+    enc.activeForThread.mockResolvedValue({ row: r, state: st, protocol });
+    enc.stateFor.mockResolvedValue({ row: r, state: st, protocol, region: "US" });
+  };
+
+  it("mid-interview, no rule tripped: the card holds the interview and the question is cut from the reply", async () => {
+    at(row, state({ what: "x" }));
+    const out: any = await sameDayTurn("p-1", "t-1", "Thanks. Please contact your doctor today. When did it start?", []);
+    expect(out.card).toMatchObject({ type: "checkin_escalation", data: { checkinId: "e-1", canAskDoctor: true, canContinue: true, criteria: [] } });
+    expect(out.text).toBe("Thanks. Please contact your doctor today.");
+    expect(enc.holdForEscalation).toHaveBeenCalledWith("e-1");
     expect(enc.recordSameDayAdvice).toHaveBeenCalledWith("e-1", "model", "Please contact your doctor today.");
   });
 
-  it("a SEEK_CARE_NOW criterion already on record: its own copy, no model event", async () => {
-    const tripped = state({ what: "x", associated: ["short_of_breath"] });
-    enc.activeForThread.mockResolvedValue({ row, state: tripped, protocol });
-    enc.stateFor.mockResolvedValue({ row, state: tripped, protocol, region: "US" });
+  it("after the assessment: the card without continue, the reply untouched", async () => {
+    at(assessed, state({ what: "x" }));
+    const out: any = await sameDayTurn("p-1", "t-1", "Please contact your doctor today.", []);
+    expect(out.card.data.canContinue).toBe(false);
+    expect(out.text).toBe("Please contact your doctor today.");
+    expect(enc.holdForEscalation).not.toHaveBeenCalled();
+  });
+
+  it("a SEEK_CARE_NOW criterion still waiting on their choice: its own copy, no model event", async () => {
+    at(row, state({ what: "x", associated: ["short_of_breath"] }));
     enc.escalationHeld.mockResolvedValue(true);
-    const card: any = await sameDayCard("p-1", "t-1", "Please contact your doctor today.", []);
-    expect(card.data.criteria.length).toBe(1);
-    expect(card.data.canContinue).toBe(true);
+    const out: any = await sameDayTurn("p-1", "t-1", "Please contact your doctor today.", []);
+    expect(out.card.data.criteria.length).toBe(1);
+    expect(out.card.data.canContinue).toBe(true);
     expect(enc.recordSameDayAdvice).not.toHaveBeenCalled();
+    expect(enc.holdForEscalation).not.toHaveBeenCalled();
+  });
+
+  it("the Dec 8 screenshot: they chose to keep answering, so the same-day line is cut and no card comes with the question", async () => {
+    at(row, state({ what: "x", associated: ["short_of_breath"] }));
+    enc.escalationContinued.mockResolvedValue(true);
+    const out = await sameDayTurn(
+      "p-1",
+      "t-1",
+      "Your unexplained weight loss and shortness of breath still warrant same-day assessment, as noted above. Does the pain in your left shoulder come on with physical activity, or is it mainly triggered by moving or using the shoulder?",
+      []
+    );
+    expect(out.card).toBeNull();
+    expect(out.text).toBe("Does the pain in your left shoulder come on with physical activity, or is it mainly triggered by moving or using the shoulder?");
+    expect(enc.recordSameDayAdvice).not.toHaveBeenCalled();
+  });
+
+  it("a card that holds the interview this turn takes the questions out of the reply", async () => {
+    const card: any = { type: "checkin_escalation", data: { canContinue: true } };
+    const out = await sameDayTurn("p-1", "t-1", "That matches a warning sign. Use the card below. Would you like to tell me more?", [card]);
+    expect(out).toEqual({ card: null, text: "That matches a warning sign. Use the card below." });
   });
 
   it("nothing outside a check-in, nothing without same-day words, nothing on an emergency", async () => {
     enc.activeForThread.mockResolvedValueOnce(null);
-    expect(await sameDayCard("p-1", "t-1", "Please contact your doctor today.", [])).toBeNull();
-    expect(await sameDayCard("p-1", "t-1", "If it gets worse, see a doctor.", [])).toBeNull();
+    expect((await sameDayTurn("p-1", "t-1", "Please contact your doctor today.", [])).card).toBeNull();
+    expect(await sameDayTurn("p-1", "t-1", "If it gets worse, see a doctor. When did it start?", [])).toEqual({ card: null, text: "If it gets worse, see a doctor. When did it start?" });
     const emergency = { ...state({ what: "x" }), redFlags: [{ ruleId: "x", level: "EMERGENCY", criterion: "c", source: { org: "o", year: 1 } }] };
-    enc.activeForThread.mockResolvedValue({ row, state: emergency, protocol });
-    enc.stateFor.mockResolvedValue({ row, state: emergency, protocol, region: "US" });
-    expect(await sameDayCard("p-1", "t-1", "Please contact your doctor today.", [])).toBeNull();
+    at(row, emergency);
+    expect((await sameDayTurn("p-1", "t-1", "Please contact your doctor today.", [])).card).toBeNull();
     expect(enc.recordSameDayAdvice).not.toHaveBeenCalled();
+  });
+});
+
+describe("cutting a reply to one kind of turn", () => {
+  it("keeps line breaks and the conditional safety-net", () => {
+    expect(withoutSameDayAdvice("Thanks.\nThis should be seen today. If it gets worse, call your doctor.\n\nWhen did it start?")).toBe(
+      "Thanks.\nIf it gets worse, call your doctor.\n\nWhen did it start?"
+    );
+    expect(withoutQuestions("Please contact your doctor today.\n\nWhen did it start?")).toBe("Please contact your doctor today.");
   });
 });
 
@@ -144,6 +191,13 @@ describe("(b) assess_checkin with SEE_SOMEONE_TODAY", () => {
     expect(out.cards[1].data).toMatchObject({ checkinId: "e-1", canAskDoctor: true, canContinue: false, criteria: [] });
     expect(enc.recordSameDayAdvice).toHaveBeenCalledWith("e-1", "assessment", "worse at night, can't lift the arm");
     expect(out.result.note).toMatch(/ask an Ollo doctor to look at this now, using the card below/);
+  });
+
+  it("same-day said mid-interview holds at the end: a later step is raised and the card comes back", async () => {
+    enc.sameDayAdvice.mockResolvedValue([{ at: "x", source: "model", said: "Please contact your doctor today." }]);
+    const out: any = await assessCheckin.run({ patientId: "p-1", threadId: "t-1" } as any, input("BOOK_OLLO_DOCTOR"));
+    expect(out.cards[0].data.nextStep.kind).toBe("SEE_SOMEONE_TODAY");
+    expect(out.cards.map((c: any) => c.type)).toEqual(["checkin_assessment", "checkin_escalation"]);
   });
 
   it("a later step: no escalation card, no event (unchanged)", async () => {
