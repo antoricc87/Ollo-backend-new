@@ -5,6 +5,9 @@ import { ConsultError, PatientConsultService } from "../seam/phase1/consult.mode
 import EncounterService from "../encounter/model/encounter.model";
 import { cleanContent, ConsultThreadService, MAX_MESSAGE_CHARS } from "../seam/phase1/consultThread.model";
 import { ConsultCallService } from "../seam/phase1/consultCall.model";
+import { ConsultRecordService } from "../seam/phase1/consultRecord.model";
+import prisma from "../../utility/prismaClient";
+import { parseDoc, renderPdf } from "./visitDocuments";
 
 /**
  * Patient consult requests (Phase 1) — patient token; identity ONLY from
@@ -58,6 +61,37 @@ export default class Routes {
     });
     // Join the video call the doctor started (the patient never starts one) → {call, roomUrl, token}.
     this.app.post("/api/consults/:id/call/join", verifyToken, handler("join the call", (p, req) => ConsultCallService.patientJoin(p, String(req.params.id)), "Call ready"));
+    // What the doctor shared when they finished the visit; data null = not shared yet.
+    this.app.get("/api/consults/:id/record", verifyToken, async (req: any, res: Response) => {
+      try {
+        const r = await ConsultRecordService.forPatient(String(req.user.id), String(req.params.id));
+        if (r === undefined) return res.status(404).json(Util.error({}, "Consult not found"));
+        return res.status(200).json(Util.success(r, r ? "Record fetched" : "Not shared yet"));
+      } catch (e) {
+        console.error("consults: fetch the record failed", e);
+        return res.status(500).json(Util.error({}, "Could not fetch the record"));
+      }
+    });
+    // One of its documents as a PDF: summary | note | referral-<n>. Built on request, never stored.
+    this.app.get("/api/consults/:id/record/documents/:doc", verifyToken, async (req: any, res: Response) => {
+      try {
+        const patientId = String(req.user.id);
+        const rec = await ConsultRecordService.forPatient(patientId, String(req.params.id));
+        if (!rec) return res.status(404).json(Util.error({}, rec === undefined ? "Consult not found" : "Not shared yet"));
+        const doc = parseDoc(String(req.params.doc), rec);
+        if (!doc) return res.status(404).json(Util.error({}, "Document not found"));
+        const p = await prisma.patient.findUnique({ where: { id: patientId }, select: { firstName: true, middleName: true, lastName: true, dob: true } });
+        const name = [p?.firstName, p?.middleName, p?.lastName].map((x) => (x ?? "").trim()).filter(Boolean).join(" ");
+        const { bytes, filename } = await renderPdf(doc, rec, { name, dob: p?.dob ?? null });
+        res.setHeader("Content-Type", "application/pdf");
+        res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+        res.setHeader("Cache-Control", "private, no-store");
+        return res.status(200).send(Buffer.from(bytes));
+      } catch (e) {
+        console.error("consults: build the document failed", e);
+        return res.status(500).json(Util.error({}, "Could not build the document"));
+      }
+    });
     this.app.post("/api/consults/:id/cancel", verifyToken, handler("cancel the consult", (p, req) => PatientConsultService.cancel(p, String(req.params.id)), "Consult cancelled"));
   }
 

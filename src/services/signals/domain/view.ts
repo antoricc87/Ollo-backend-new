@@ -32,7 +32,7 @@ import { detectorBy } from "./registry";
 
 /* --------------------------------- types --------------------------------- */
 
-export type Tag = { key: "source_data" | "source_reported" | "on_record" | "new_report" | "good_news" | "cant_tell" | "paused" | "in_progress" | "warning" | "followup_due"; text: string };
+export type Tag = { key: "source_data" | "source_reported" | "on_record" | "new_report" | "good_news" | "cant_tell" | "paused" | "in_progress" | "warning" | "followup_due" | "doctor_waiting" | "doctor_with" | "doctor_seen"; text: string };
 
 export type ConcernLevel = "act" | "watch" | "low";
 export type Concern = { level: ConcernLevel; label: string; line: string | null } | null;
@@ -46,14 +46,14 @@ export type TrendKey = "settling" | "worse" | "flat" | "no_data" | "back" | "eas
  */
 export type TrendView = { key: TrendKey; label: string; line: string | null; progress?: { done: number; of: number } } | null;
 
-export type ActionKind = "tell_ollie" | "view_note" | "explain_report" | "answer_followup" | "continue_checkin" | "view_chat" | "view_summary";
+export type ActionKind = "tell_ollie" | "view_note" | "explain_report" | "answer_followup" | "continue_checkin" | "view_chat" | "view_summary" | "view_doctor_chat" | "view_visit_summary";
 /**
  * What a button does. `prompt` = sent at once (`/ollie?prompt=`), `draft` =
  * put in the composer for them to finish. `tell_ollie` first asks the server
  * for the finding's thread (POST /signals/findings/:id/thread) so a check-in
  * started there is linked to the finding.
  */
-export type Action = { kind: ActionKind; label: string; threadId?: string | null; findingId?: string; checkinId?: string; prompt?: string; draft?: string };
+export type Action = { kind: ActionKind; label: string; threadId?: string | null; findingId?: string; checkinId?: string; consultId?: string; prompt?: string; draft?: string };
 
 export type NightPoint = { date: string; day: string; value: number | null; off: boolean | null };
 export type Evidence =
@@ -163,7 +163,26 @@ export type CheckinRow = {
   followUp: { due: boolean; trajectory: string | null } | null;
   /** Local YYYY-MM-DD of the next ask, when it is being followed. */
   nextAskOn: string | null;
+  /** The Ollo doctor request this check-in led to (Phase 1): the live one, else the latest a doctor took, else the latest. */
+  doctor?: DoctorLink | null;
 };
+
+export type DoctorLink = {
+  consultId: string;
+  status: "WAITING" | "CLAIMED" | "IN_VISIT" | "DONE" | "EXPIRED" | "CANCELLED";
+  /** "Dr. Rossi", once a doctor took it. */
+  doctor: string | null;
+  /** Answered video time across its calls, in whole minutes; null = no call answered. */
+  callMinutes: number | null;
+  hasRecord: boolean;
+};
+
+const DOCTOR_LIVE = ["WAITING", "CLAIMED", "IN_VISIT"];
+/** A doctor request still in progress keeps the check-in Active, whatever its own state. */
+export const doctorLive = (c: Pick<CheckinRow, "doctor">) => !!c.doctor && DOCTOR_LIVE.indexOf(c.doctor.status) >= 0;
+/** A doctor took it (in progress or finished): the doctor, not Ollie, is the way in. */
+const doctorTook = (c: Pick<CheckinRow, "doctor">) => !!c.doctor?.doctor && (c.doctor.status === "CLAIMED" || c.doctor.status === "IN_VISIT" || c.doctor.status === "DONE");
+const withDoctor = (c: Pick<CheckinRow, "doctor">) => doctorLive(c) || doctorTook(c);
 
 /* -------------------------------- helpers -------------------------------- */
 
@@ -492,9 +511,16 @@ const OUTCOME_LINE: Record<string, string> = {
   persisted: "Closed at day 14; your last answer was not better.",
   lapsed: "Closed with no follow-up answered.",
   escalated: "Closed after a warning sign was matched; the next step was care.",
+  seen_by_doctor: "Closed after your visit with an Ollo doctor.",
 };
 
 const summaryOf = (c: CheckinRow): string => {
+  const d = c.doctor;
+  if (d && withDoctor(c)) {
+    if (d.status === "WAITING") return "Sent to an Ollo doctor. You'll get a message when one picks it up.";
+    if (d.status === "DONE") return d.hasRecord ? `${d.doctor} finished your visit and shared a summary.` : `${d.doctor} finished your visit.`;
+    return `${d.doctor} has your check-in.`;
+  }
   if (c.state === "closed") return OUTCOME_LINE[c.outcome ?? ""] ?? "Closed.";
   if (c.warningSigns.length) return "A warning sign was matched, so it isn't followed up with questions.";
   if (c.state === "active" || c.state === "paused")
@@ -505,6 +531,13 @@ const summaryOf = (c: CheckinRow): string => {
 
 const checkinTags = (c: CheckinRow): Tag[] => {
   const tags: Tag[] = [];
+  const d = c.doctor;
+  if (d && withDoctor(c)) {
+    tags.push(d.status === "WAITING" ? { key: "doctor_waiting", text: "Sent to an Ollo doctor" } : d.status === "DONE" ? { key: "doctor_seen", text: `Seen by ${d.doctor}` } : { key: "doctor_with", text: `With ${d.doctor}` });
+    if (c.warningSigns.length) tags.push({ key: "warning", text: "Warning sign" });
+    tags.push({ key: "source_reported", text: "You reported" });
+    return tags;
+  }
   if (c.state === "paused") tags.push({ key: "paused", text: "Check-in paused" });
   else if (c.state === "active") tags.push({ key: "in_progress", text: "Check-in in progress" });
   if (c.warningSigns.length) tags.push({ key: "warning", text: "Warning sign" });
@@ -513,7 +546,20 @@ const checkinTags = (c: CheckinRow): Tag[] => {
   return tags;
 };
 
+/** With a doctor: the doctor's side first (chat, or the visit summary once shared), then Ollie. */
+const doctorActions = (c: CheckinRow, d: DoctorLink): Action[] => {
+  const out: Action[] = [];
+  if (d.status === "WAITING") out.push({ kind: "view_doctor_chat", label: "Waiting for a doctor", consultId: d.consultId, checkinId: c.id });
+  else if (d.status === "DONE") {
+    if (d.hasRecord) out.push({ kind: "view_visit_summary", label: "Visit summary", consultId: d.consultId, checkinId: c.id });
+    out.push({ kind: "view_doctor_chat", label: `Conversation with ${d.doctor}`, consultId: d.consultId, checkinId: c.id });
+  } else out.push({ kind: "view_doctor_chat", label: `Chat with ${d.doctor}`, consultId: d.consultId, checkinId: c.id });
+  if (c.threadId) out.push({ kind: "view_chat", label: "Ask Ollie", threadId: c.threadId, checkinId: c.id });
+  return out;
+};
+
 const checkinActions = (c: CheckinRow): Action[] => {
+  if (c.doctor && withDoctor(c)) return doctorActions(c, c.doctor);
   const out: Action[] = [];
   const chat: Action | null = c.threadId ? { kind: "view_chat", label: "View chat", threadId: c.threadId, checkinId: c.id } : null;
   if ((c.state === "paused" || c.state === "active") && c.threadId)
@@ -524,8 +570,15 @@ const checkinActions = (c: CheckinRow): Action[] => {
   return out;
 };
 
+/** The resolved row's line: who saw it when a doctor finished it, else how it closed. */
+const closeWord = (c: CheckinRow) => {
+  const d = c.doctor;
+  if (d?.status === "DONE" && d.doctor) return `Seen by ${d.doctor}${d.callMinutes ? ` · video ${d.callMinutes} min` : ""}`;
+  return OUTCOME_LINE[c.outcome ?? ""]?.replace(/\.$/, "") ?? "Closed";
+};
+
 export const checkinCard = (c: CheckinRow): SignalCard => {
-  const resolved = c.state === "closed";
+  const resolved = c.state === "closed" && !doctorLive(c);
   const count = 1 + c.checkIns.length;
   const newest = c.checkIns[0]?.on ?? c.startedOn;
   return {
@@ -541,7 +594,7 @@ export const checkinCard = (c: CheckinRow): SignalCard => {
     evidence: null,
     concern: checkinConcern(c),
     trend: checkinTrend(c),
-    closeLabel: resolved ? `${OUTCOME_LINE[c.outcome ?? ""]?.replace(/\.$/, "") ?? "Closed"} · ${range(c.startedOn, c.closedOn ?? newest)}` : null,
+    closeLabel: resolved ? `${closeWord(c)} · ${range(c.startedOn, c.closedOn ?? newest)}` : null,
     actions: checkinActions(c),
     findingId: null,
     checkinId: c.id,

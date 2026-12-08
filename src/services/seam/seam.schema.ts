@@ -66,3 +66,18 @@ export const consultStatusSchema = z.object({
   status: z.enum(["IN_VISIT", "DONE", "EXPIRED", "CANCELLED"]),
   visitExternalId: z.string().trim().min(1).max(100).optional(),
 });
+
+/** #16 — the finished visit the claimer shares with the patient. */
+export const consultRecordSchema = z.object({
+  visitExternalId: z.string().trim().min(1).max(100),
+  clinicianName: z.string().trim().min(1).max(200),
+  clinicName: z.string().trim().max(200).nullable().optional(),
+  signedAt: z.string().datetime(),
+  diagnoses: z
+    .array(z.object({ text: z.string().trim().min(1).max(300), code: z.string().trim().max(20).nullable().default(null), primary: z.boolean().default(false) }))
+    .min(1)
+    .max(20),
+  afterVisitSummary: z.string().trim().min(1).max(20_000),
+  soapNote: z.string().trim().min(1).max(100_000),
+  referrals: z.array(z.object({ specialty: z.string().trim().min(1).max(120), reason: z.string().trim().max(1000), body: z.string().trim().min(1).max(20_000) })).max(10).default([]),
+});

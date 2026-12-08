@@ -178,6 +178,8 @@ export class ConsultService {
     emitConsultStatus(id, updated.status);
     // The consult ended: so does any call in it.
     if (updated.status !== "IN_VISIT") await import("./consultCall.model").then((m) => m.ConsultCallService.endLive(id)).catch((e) => console.warn("[consults] ending the call failed", (e as Error)?.message));
+    // The doctor finished the visit: the check-in it came from closes as seen by a doctor.
+    if (updated.status === "DONE") await closeCheckinSeen(id);
     if (updated.status === "EXPIRED") {
       await push({ userId: c.patientId, kind: "consult_expired", title: "No clinician was free, book a visit", body: "Open Ollo to book a visit.", route: "consults", dedupeKey: `consult:${id}:expired` });
     }
@@ -189,6 +191,18 @@ export class ConsultService {
     return toSeamConsult(row as ConsultRow);
   }
 }
+
+/** Never throws into the status change: the consult is DONE either way; a failed close is caught by the next sweep. */
+const closeCheckinSeen = async (consultId: string) => {
+  try {
+    const c = await prisma.consultRequest.findUnique({ where: { id: consultId }, select: { encounterId: true } });
+    if (!c?.encounterId) return;
+    const { default: EncounterService } = await import("../../encounter/model/encounter.model");
+    await EncounterService.closeSeenByDoctor(c.encounterId);
+  } catch (e) {
+    console.warn("[consults] closing the check-in failed", (e as Error)?.message);
+  }
+};
 
 /* -------------------------------- creation ---------------------------------- */
 
@@ -249,17 +263,19 @@ export const requestConsultForEncounter = async (encounterId: string): Promise<C
 
 /* -------------------------------- patient side ------------------------------- */
 
-const patientView = (c: ConsultRequest & { claimedBy: { firstName: string; lastName: string } | null }) => ({
+const patientView = (c: ConsultRequest & { claimedBy: { firstName: string; lastName: string } | null; record?: { id: string } | null }) => ({
   id: c.id,
   encounterId: c.encounterId,
   urgency: c.urgency,
   status: c.status,
   clinicianName: c.claimedBy ? `${c.claimedBy.firstName} ${c.claimedBy.lastName}`.trim() : null,
+  /** The doctor shared the finished visit (summary, note, referrals). */
+  hasRecord: !!c.record,
   createdAt: c.createdAt,
   updatedAt: c.updatedAt,
 });
 
-const claimerName = { claimedBy: { select: { firstName: true, lastName: true } } } as const;
+const claimerName = { claimedBy: { select: { firstName: true, lastName: true } }, record: { select: { id: true } } } as const;
 
 export class PatientConsultService {
   static async list(patientId: string) {

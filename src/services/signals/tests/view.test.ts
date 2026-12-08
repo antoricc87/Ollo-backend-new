@@ -235,3 +235,41 @@ describe("next ask day", () => {
     expect(nextAskDay(start, [{ day: 10, trend: "SAME", createdAt: now(10) }], now(11))).toBeNull();
   });
 });
+
+describe("Phase 1 · a check-in an Ollo doctor took", () => {
+  const doc = (over: any = {}) => ({ consultId: "c-1", status: "CLAIMED", doctor: "Dr. Rossi", callMinutes: null, hasRecord: false, ...over });
+
+  it("waiting: tagged as sent, the way in is the request page, Ollie stays one tap away", () => {
+    const card = checkinCard(checkin({ doctor: doc({ status: "WAITING", doctor: null }) }));
+    expect(card.tags[0]).toEqual({ key: "doctor_waiting", text: "Sent to an Ollo doctor" });
+    expect(card.actions.map((a) => [a.kind, a.label])).toEqual([["view_doctor_chat", "Waiting for a doctor"], ["view_chat", "Ask Ollie"]]);
+    expect(card.status).toBe("open");
+  });
+
+  it("with the doctor: chat first, then Ollie; no follow-up or 'continue' while the doctor has it", () => {
+    const card = checkinCard(checkin({ state: "paused", followUp: { due: true, trajectory: null }, doctor: doc() }));
+    expect(card.tags[0]).toEqual({ key: "doctor_with", text: "With Dr. Rossi" });
+    expect(card.actions.map((a) => a.kind)).toEqual(["view_doctor_chat", "view_chat"]);
+    expect(card.actions[0]).toMatchObject({ label: "Chat with Dr. Rossi", consultId: "c-1" });
+    expect(card.line).toBe("Dr. Rossi has your check-in.");
+  });
+
+  it("stays Active while the doctor has it, even if the check-in itself already closed", () => {
+    expect(checkinCard(checkin({ state: "closed", outcome: "escalated", closedOn: "2026-10-05", doctor: doc({ status: "IN_VISIT" }) })).status).toBe("open");
+  });
+
+  it("finished: Previous, summary first, the conversation, then Ollie; the row names the doctor and the video time", () => {
+    const card = checkinCard(checkin({ state: "closed", outcome: "seen_by_doctor", closedOn: "2026-10-05", doctor: doc({ status: "DONE", hasRecord: true, callMinutes: 12 }) }));
+    expect(card.status).toBe("resolved");
+    expect(card.tags[0]).toEqual({ key: "doctor_seen", text: "Seen by Dr. Rossi" });
+    expect(card.actions.map((a) => [a.kind, a.label])).toEqual([["view_visit_summary", "Visit summary"], ["view_doctor_chat", "Conversation with Dr. Rossi"], ["view_chat", "Ask Ollie"]]);
+    expect(card.closeLabel).toMatch(/^Seen by Dr\. Rossi · video 12 min · /);
+  });
+
+  it("no doctor took it (expired / cancelled): the check-in reads as before", () => {
+    const plain = checkinCard(checkin());
+    const expired = checkinCard(checkin({ doctor: doc({ status: "EXPIRED", doctor: null }) }));
+    expect(expired.actions).toEqual(plain.actions);
+    expect(expired.tags).toEqual(plain.tags);
+  });
+});

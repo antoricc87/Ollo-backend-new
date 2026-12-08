@@ -258,6 +258,23 @@ ${rows.map(line).join("\n")}
 - This is a follow-up, not a new check-in: do not call start_checkin for a symptom listed here unless they describe something new about it.`;
 };
 
+/**
+ * A check-in from this conversation that an Ollo doctor has (Phase 1, Dec 8
+ * 2026). The patient may keep talking to Ollie, but the doctor owns that
+ * symptom now: Ollie neither re-assesses it nor sends it elsewhere.
+ */
+export type DoctorOnCheckin = { about: string; doctor: string | null; status: "waiting" | "with" | "done" };
+const doctorSection = (rows: DoctorOnCheckin[]) => {
+  const line = (r: DoctorOnCheckin) =>
+    `- ${r.about}: ${r.status === "waiting" ? "sent to an Ollo doctor, waiting for one to pick it up" : r.status === "with" ? `${r.doctor ?? "an Ollo doctor"} has it and is talking with them in the app` : `${r.doctor ?? "an Ollo doctor"} finished the visit and shared a visit summary in the app`}`;
+  return `## An Ollo doctor has a check-in from this conversation
+${rows.map(line).join("\n")}
+- For anything about that symptom — how it is now, what it could be, what to do, medicines — point them to the doctor: the conversation with the doctor${rows.some((r) => r.status === "done") ? ", or the visit summary," : ""} under Signals in the Health tab. One line, warmly; don't repeat it every turn.
+- Do not start a new check-in about it, do not assess it, do not record follow-ups for it, and do not offer to book or to ask a doctor — that is already done.
+- If they describe something new and worrying, the warning-sign rules still apply as usual.
+- Anything unrelated — food, sleep, training, their plan — is ordinary chat.`;
+};
+
 export function buildSystemPrompt(input: {
   snapshotText: string;
   threadSummary?: string | null;
@@ -271,6 +288,8 @@ export function buildSystemPrompt(input: {
   assessedConditions?: string[];
   trainingGate?: TrainingGate | null;
   followed?: FollowedCheckin[];
+  /** Check-ins from this conversation an Ollo doctor has. */
+  doctor?: DoctorOnCheckin[];
   /** The area packs loaded for this turn; their rules follow the core ones. Default: all. */
   packs?: readonly PackKey[];
 }) {
@@ -282,6 +301,7 @@ export function buildSystemPrompt(input: {
   else if (input.paused) parts.push(pausedSection(input.paused));
   else if (input.assessedConditions?.length) parts.push(assessedSection(input.assessedConditions));
   if (input.trainingGate) parts.push(trainingGateSection(input.trainingGate));
+  if (input.doctor?.length && !input.proactive) parts.push(doctorSection(input.doctor));
   // Not while an interview is running (one thing at a time) and not on a job-triggered run.
   if (input.followed?.length && !input.checkin && !input.proactive) parts.push(followUpSection(input.followed));
   if (input.proactive && PROACTIVE[input.proactive]) parts.push(PROACTIVE[input.proactive]);

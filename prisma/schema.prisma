@@ -2083,6 +2083,8 @@ model ConsultRequest {
   messages             ConsultMessage[]
   /// Video calls in this consult (doctor-started; Daily rooms, media never stored).
   calls                ConsultCall[]
+  /// What the doctor shared with the patient when they finished the visit.
+  record               ConsultRecord?
   createdAt            DateTime         @default(now())
   updatedAt            DateTime         @updatedAt
 
@@ -2108,6 +2110,33 @@ model ConsultMessage {
   createdAt  DateTime          @default(now())
 
   @@index([consultId, createdAt])
+}
+
+/// The finished visit as the patient sees it (Phase 1, Dec 8 2026): published by
+/// the claiming clinician through the seam (#16) when they finish the visit,
+/// republished when an addendum or a letter is added after. The patient reads
+/// it in the app and downloads its documents as PDFs. Diagnoses, SOAP note,
+/// after-visit summary and referral letters are the clinician's signed text.
+model ConsultRecord {
+  id                String         @id @default(uuid())
+  consultId         String         @unique
+  consult           ConsultRequest @relation(fields: [consultId], references: [id], onDelete: Cascade)
+  /// The clinician service's visit id (opaque here).
+  visitExternalId   String
+  clinicianId       String
+  clinicianName     String
+  clinicName        String?
+  signedAt          DateTime
+  /// [{text, code?, primary}]
+  diagnoses         Json
+  afterVisitSummary String
+  /// The signed SOAP note, with any addenda appended.
+  soapNote          String
+  /// [{specialty, reason, body}]
+  referrals         Json           @default("[]")
+  version           Int            @default(1)
+  createdAt         DateTime       @default(now())
+  updatedAt         DateTime       @updatedAt
 }
 
 /// A video call inside a consult. Only the claiming clinician starts or ends

@@ -254,6 +254,10 @@ async function* runLoop(p: {
     : await pickPacks({ message: lastUser.content, previousReply: replyItAnswers, always: [...(checkin || mode.paused || mode.assessedConditions?.length ? (["symptoms"] as PackKey[]) : []), ...(p.answering?.kind === "meal_check" ? (["food"] as PackKey[]) : [])] });
   const packs = new Set<PackKey>(routed.packs);
   const toolSpecs = () => registry.specs(toolsForPacks([...packs]));
+  // Check-ins an Ollo doctor has: in this conversation they shape the prompt; anywhere, their follow-ups are the doctor's.
+  const doctorHas = await encounterService.withDoctor(patientId, null).catch(() => []);
+  const doctorIds = new Set(doctorHas.map((d) => d.id));
+  const doctorHere = threadId ? await encounterService.withDoctor(patientId, threadId).catch(() => []) : [];
   const system = buildSystemPrompt({
     packs: routed.packs,
     snapshotText: renderSnapshot(snapshot),
@@ -266,7 +270,8 @@ async function* runLoop(p: {
     assessedConditions: mode.assessedConditions,
     // Patient-wide, unlike the mode: a workout asked for in another thread is shaped by the same check-in.
     trainingGate: await encounterService.trainingGate(patientId, threadId).catch(() => null),
-    followed: (await encounterService.followed(patientId).catch(() => [])).map((e) => ({
+    doctor: doctorHere.map(({ about, doctor, status }) => ({ about, doctor, status })),
+    followed: (await encounterService.followed(patientId).catch(() => [])).filter((e) => !doctorIds.has(e.id)).map((e) => ({
       id: e.id,
       about: e.complaintTitle,
       inTheirWords: e.complaintText,

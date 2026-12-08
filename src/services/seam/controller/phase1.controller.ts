@@ -7,13 +7,14 @@ import { Response } from "express";
 import type { ConsultStatus } from "@prisma/client";
 import Util from "../../../utils/response";
 import { SeamRequest } from "../seam.auth";
-import { CONSULT_STATUSES, consultStatusSchema, setPrimarySchema } from "../seam.schema";
+import { CONSULT_STATUSES, consultRecordSchema, consultStatusSchema, setPrimarySchema } from "../seam.schema";
 import { SeamPatientService } from "../model/seam.model";
 import { ConsultError, ConsultService, OPEN_STATUSES } from "../phase1/consult.model";
 import { SeamCareTeamService } from "../phase1/careTeam.model";
 import { feed } from "../events/seamEvents";
 import { cleanContent, ConsultThreadService, MAX_MESSAGE_CHARS } from "../phase1/consultThread.model";
 import { ConsultCallService } from "../phase1/consultCall.model";
+import { ConsultRecordService, type RecordInput } from "../phase1/consultRecord.model";
 
 const caller = (req: SeamRequest) => {
   const c = req.seam!.clinician!;
@@ -134,6 +135,15 @@ class Phase1Handler {
     const r = await ConsultCallService.end(caller(req).id, String(req.params.id));
     req.seam = { ...req.seam, patientId: r.patientId };
     res.status(200).json(Util.success({ call: r.call }, "Call ended"));
+  });
+
+  /** #16 — the claimer shares the finished visit with the patient (idempotent; republish after an addendum) → {record, created}. */
+  consultRecord = run("Consult record publish", async (req, res) => {
+    const parsed = consultRecordSchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json(Util.error({}, parsed.error.issues[0]?.message ?? "Invalid record"));
+    const r = await ConsultRecordService.publish(caller(req).id, String(req.params.id), parsed.data as RecordInput);
+    req.seam = { ...req.seam, patientId: r.patientId };
+    res.status(200).json(Util.success({ record: r.record, created: r.created }, "Record shared"));
   });
 
   /** #11 (bearer key only). */

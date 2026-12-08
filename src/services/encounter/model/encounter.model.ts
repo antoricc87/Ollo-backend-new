@@ -9,7 +9,7 @@ import { fillSlot, sanitize, PROMPT_VERSION as SLOTFILL_VERSION } from "../llm/s
 import { escalationFor, NEUTRAL_CLOSE } from "../domain/escalation";
 import { ownDataBlocks } from "../domain/context";
 import { closeUnfollowed, closeVerdict, CheckinOutcome, followUpAck, followUpAsk, followUpFor, FollowUp, FOLLOW_UP_CHOICES, FOLLOW_UP_WINDOW_DAYS, CheckInRecord, nextFollowUpDay, nextAskDay } from "../domain/followUp";
-import type { CheckinRow } from "../../signals/domain/view";
+import type { CheckinRow, DoctorLink } from "../../signals/domain/view";
 import moment from "moment-timezone";
 import { mergeSigns, NONE, rescreenFor, RouteChoice, ROUTE_OF, routeDecided } from "../domain/rescreen";
 import { buildPatientSnapshot } from "../../agent/context/snapshot";
@@ -155,6 +155,44 @@ const patientContext = async (patientId: string) => {
 };
 
 /* -------------------------------- commands -------------------------------- */
+
+/**
+ * The Ollo doctor request each check-in led to, for Signals (Phase 1): the
+ * live one, else the latest a doctor took, else the latest. Scoped by the
+ * encounter ids the caller already loaded for its own patient.
+ */
+const doctorLinks = async (encounterIds: string[]): Promise<Map<string, DoctorLink>> => {
+  const out = new Map<string, DoctorLink>();
+  if (!encounterIds.length) return out;
+  const consults = await prisma.consultRequest.findMany({
+    where: { encounterId: { in: encounterIds } },
+    orderBy: { createdAt: "desc" },
+    select: {
+      id: true,
+      encounterId: true,
+      status: true,
+      claimedById: true,
+      claimedBy: { select: { lastName: true } },
+      record: { select: { id: true } },
+      calls: { where: { answeredAt: { not: null } }, select: { answeredAt: true, endedAt: true } },
+    },
+  });
+  const live = ["WAITING", "CLAIMED", "IN_VISIT"];
+  for (const id of encounterIds) {
+    const mine = consults.filter((c) => c.encounterId === id);
+    const pick = mine.find((c) => live.indexOf(c.status) >= 0) ?? mine.find((c) => !!c.claimedById) ?? mine[0];
+    if (!pick) continue;
+    const ms = pick.calls.reduce((t, k) => t + Math.max(0, (k.endedAt ?? new Date()).getTime() - k.answeredAt!.getTime()), 0);
+    out.set(id, {
+      consultId: pick.id,
+      status: pick.status,
+      doctor: pick.claimedBy ? `Dr. ${pick.claimedBy.lastName}`.trim() : null,
+      callMinutes: pick.calls.length ? Math.max(1, Math.round(ms / 60000)) : null,
+      hasRecord: !!pick.record,
+    });
+  }
+  return out;
+};
 
 class EncounterService {
   /** Opens a check-in from the patient's own words. The text prescan runs before any question. */
@@ -309,6 +347,7 @@ class EncounterService {
     });
     const local = (d: Date) => moment(d).tz(tz).format("YYYY-MM-DD");
     const now = new Date();
+    const doctors = await doctorLinks(rows.map((r) => r.id));
     return rows.map((row): CheckinRow => {
       const state = toState(row);
       const protocol = resolveProtocol(state.complaintKey);
@@ -343,6 +382,7 @@ class EncounterService {
         warningSigns: state.redFlags.map((f) => f.criterion),
         followUp: followed ? (() => { const fu = followUpFor(row.createdAt, checkIns, now); return { due: fu.due, trajectory: fu.trajectory }; })() : null,
         nextAskOn: askDay ? local(new Date(row.createdAt.getTime() + askDay * 86400000)) : null,
+        doctor: doctors.get(row.id) ?? null,
       };
     });
   }
@@ -647,12 +687,42 @@ class EncounterService {
   }
 
   /**
+   * Check-ins an Ollo doctor has (waiting, with them, or finished), for
+   * Ollie's prompt: `inThread` limits it to this conversation. Ids too, so
+   * their follow-ups can be left out.
+   */
+  async withDoctor(patientId: string, threadId: string | null) {
+    const rows = await prisma.encounter.findMany({ where: { patientId, ...(threadId ? { threadId } : {}), consults: { some: {} } }, orderBy: { createdAt: "desc" }, take: 10, select: { id: true, complaintKey: true } });
+    const links = await doctorLinks(rows.map((r) => r.id));
+    return rows
+      .map((r) => {
+        const d = links.get(r.id);
+        if (!d) return null;
+        const status = d.status === "WAITING" ? "waiting" : d.status === "DONE" && d.doctor ? "done" : (d.status === "CLAIMED" || d.status === "IN_VISIT") ? "with" : null;
+        return status ? { id: r.id, about: resolveProtocol(r.complaintKey).title, doctor: d.doctor, status: status as "waiting" | "with" | "done" } : null;
+      })
+      .filter((x): x is { id: string; about: string; doctor: string | null; status: "waiting" | "with" | "done" } => !!x);
+  }
+
+  /**
+   * An Ollo doctor finished the visit this check-in led to (Phase 1, Dec 8
+   * 2026): it closes as "seen_by_doctor", also when the sweep had already
+   * closed it (that outcome is replaced; its close date is kept).
+   */
+  async closeSeenByDoctor(id: string) {
+    const opened = await prisma.encounter.updateMany({ where: { id, status: { in: ["OPEN", "ABANDONED"] } }, data: { status: "CLOSED", closedAt: new Date(), outcome: "seen_by_doctor" } });
+    if (!opened.count) await prisma.encounter.updateMany({ where: { id, status: "CLOSED" }, data: { outcome: "seen_by_doctor" } });
+    await logEvent(id, "close", { outcome: "seen_by_doctor", auto: false });
+  }
+
+  /**
    * The daily sweep: every check-in still OPEN or paused is judged by the
    * close rules (domain/followUp.ts) and closed when they say so.
    */
   async autoCloseFor(patientId: string, now: Date = new Date()) {
     const rows = await prisma.encounter.findMany({
-      where: { patientId, status: { in: ["OPEN", "ABANDONED"] } },
+      // Not while an Ollo doctor has it: the doctor's visit closes it (closeSeenByDoctor).
+      where: { patientId, status: { in: ["OPEN", "ABANDONED"] }, consults: { none: { status: { in: ["WAITING", "CLAIMED", "IN_VISIT"] } } } },
       include: { checkIns: { orderBy: { createdAt: "desc" } } },
     });
     const closed: { id: string; outcome: CheckinOutcome }[] = [];
