@@ -20,7 +20,7 @@ import type { SameDayAdvice } from "../domain/sameDay";
 import { EncounterState, emptyState, Protocol, Slot, SlotValue, TrippedFlag } from "../domain/types";
 import { calculateAgeFromDob } from "../../../utils/calculateAgefromDob";
 import { checkinModeFor } from "../domain/mode";
-import { CHECKIN_DISCLAIMER } from "../domain/assessment";
+import { CHECKIN_DISCLAIMER, type Assessment } from "../domain/assessment";
 import { GATE_DAYS, strictestGate, TrainingGate, trainingGateFor } from "../domain/trainingGate";
 import { requestConsultForEncounter } from "../../seam/phase1/consult.model";
 
@@ -486,6 +486,10 @@ class EncounterService {
     const row = await prisma.encounter.findUnique({ where: { id: encounterId } });
     if (!row) return null;
     const built = await this.buildHandout(row);
+    // The intake's own result (Dec 8 2026), for the clinician's differential draft: what Ollie
+    // put forward and the next step it set. Model text, so it is labelled as such where it is used.
+    const last = await prisma.encounterEvent.findFirst({ where: { encounterId: row.id, kind: "assessment" }, orderBy: { seq: "desc" }, select: { payload: true } });
+    const a = last?.payload as Partial<Assessment> | null;
     return {
       encounterId: row.id,
       patientId: row.patientId,
@@ -493,6 +497,12 @@ class EncounterService {
       createdAt: row.createdAt.toISOString(),
       lines: built.text.split("\n").filter((l) => l.trim().length > 0),
       redFlags: built.state.redFlags.map((f) => ({ key: f.ruleId, label: f.criterion, level: f.level })),
+      assessment: a?.possibilities?.length
+        ? {
+            possibilities: a.possibilities.map((p) => ({ condition: p.condition, fits: p.fits ?? [], doesNotFit: p.doesNotFit ?? [], wouldChange: p.wouldChange ?? null })),
+            nextStep: a.nextStep ? { kind: a.nextStep.kind, why: a.nextStep.why ?? null } : null,
+          }
+        : null,
       provenance: `Ollo check-in handout (protocol ${row.complaintKey} v${row.protocolVersion}), built by code from the patient's answers and record; not a diagnosis.`,
     };
   }
