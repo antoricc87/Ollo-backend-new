@@ -2156,6 +2156,15 @@ model ConsultCall {
   answeredAt  DateTime?
   endedAt     DateTime?
   expiresAt   DateTime
+  /// Daily's room id (transcripts are listed by it).
+  roomId      String?
+  /// Started with call transcription on (test mode: CALL_TRANSCRIPTION=1). Both screens say so.
+  transcribed Boolean        @default(false)
+  /// The call's transcript, "[mm:ss] Speaker: text" lines, fetched once from Daily (whose copy is then deleted).
+  transcript  String?
+  /// null = not fetched yet · ready · empty (no speech) · error
+  transcriptStatus String?
+  transcriptAt DateTime?
 
   @@index([consultId, createdAt])
 }

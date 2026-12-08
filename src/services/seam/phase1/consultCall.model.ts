@@ -12,7 +12,8 @@
 import type { CallState, ConsultCall } from "@prisma/client";
 import prisma from "../../../utility/prismaClient";
 import { sendNow } from "../../notifications/notifications.service";
-import { createRoom as dailyRoom, deleteRoom, meetingToken as dailyToken, VideoNotConfigured } from "../../video/daily";
+import { createRoom as dailyRoom, deleteRoom, deleteTranscript, meetingRoles, meetingToken as dailyToken, roomTranscripts, transcriptionOn, transcriptVtt, VideoNotConfigured } from "../../video/daily";
+import { parseVtt, renderLines } from "../../video/vtt";
 import { emitConsultCall } from "../../realtime/consultRealtime";
 import { ConsultError } from "./consult.model";
 import { isThreadOpen } from "./consultThread.model";
@@ -21,7 +22,18 @@ import { isThreadOpen } from "./consultThread.model";
 export const CALL_MAX_MINUTES = 120;
 const LIVE: CallState[] = ["RINGING", "ACTIVE"];
 
-export type CallWire = { id: string; state: CallState; createdAt: string; answeredAt: string | null; endedAt: string | null };
+/** `transcribed`: the call runs with transcription on (test mode) — both call screens say so. */
+export type CallWire = { id: string; state: CallState; createdAt: string; answeredAt: string | null; endedAt: string | null; transcribed: boolean };
+
+/**
+ * #17 — a call's transcript for the claimer. live = call still running ·
+ * processing = Daily is finishing it · ready / empty = stored · unavailable =
+ * Daily failed (retried on the next read).
+ */
+export type CallTranscriptWire = { callId: string; startedAt: string; endedAt: string | null; status: "live" | "processing" | "ready" | "empty" | "unavailable"; text: string | null };
+
+/** Nothing from Daily this long after the end → recorded as empty (no speech, or transcription never started). */
+const TRANSCRIPT_GIVE_UP_MS = 15 * 60_000;
 export type CallJoin = { call: CallWire; roomUrl: string; token: string };
 
 export const toCallWire = (c: ConsultCall): CallWire => ({
@@ -30,6 +42,7 @@ export const toCallWire = (c: ConsultCall): CallWire => ({
   createdAt: c.createdAt.toISOString(),
   answeredAt: c.answeredAt ? c.answeredAt.toISOString() : null,
   endedAt: c.endedAt ? c.endedAt.toISOString() : null,
+  transcribed: c.transcribed,
 });
 
 const unix = (d: Date) => Math.floor(d.getTime() / 1000);
@@ -44,8 +57,8 @@ const provider = async <T>(fn: () => Promise<T>): Promise<T> => {
     throw new ConsultError(502, "The video service didn't answer, try again");
   }
 };
-const createRoom = (exp: number) => provider(() => dailyRoom(exp));
-const meetingToken = (room: string, o: { userName: string; owner: boolean; exp: number }) => provider(() => dailyToken(room, o));
+const createRoom = (exp: number, o: { transcribe?: boolean } = {}) => provider(() => dailyRoom(exp, o));
+const meetingToken = (room: string, o: { userName: string; owner: boolean; exp: number; startTranscription?: boolean }) => provider(() => dailyToken(room, o));
 
 /** The consult's live call, ending it in place if its room has already expired. */
 const liveCall = async (consultId: string) => {
@@ -84,8 +97,9 @@ export class ConsultCallService {
     let call = await liveCall(consultId);
     if (!call) {
       const expiresAt = new Date(Date.now() + CALL_MAX_MINUTES * 60_000);
-      const room = await createRoom(unix(expiresAt));
-      call = await prisma.consultCall.create({ data: { consultId, roomName: room.name, roomUrl: room.url, startedById: clinicianId, expiresAt } });
+      const transcribed = transcriptionOn();
+      const room = await createRoom(unix(expiresAt), { transcribe: transcribed });
+      call = await prisma.consultCall.create({ data: { consultId, roomName: room.name, roomUrl: room.url, roomId: room.id, transcribed, startedById: clinicianId, expiresAt } });
       emitConsultCall(consultId, call.id, call.state);
       await push({
         userId: c.patientId,
@@ -96,7 +110,8 @@ export class ConsultCallService {
         dedupeKey: `consult:${consultId}:call:${call.id}`,
       });
     }
-    const token = await meetingToken(call.roomName, { userName: doctor, owner: true, exp: unix(call.expiresAt) });
+    // The doctor's owner token starts the transcription when they join (transcribed calls only).
+    const token = await meetingToken(call.roomName, { userName: doctor, owner: true, exp: unix(call.expiresAt), startTranscription: call.transcribed });
     return { patientId: c.patientId, call: toCallWire(call), roomUrl: call.roomUrl, token };
   }
 
@@ -134,6 +149,54 @@ export class ConsultCallService {
     }
     const token = await meetingToken(call.roomName, { userName: (c.patient.firstName ?? "").trim() || "Patient", owner: false, exp: unix(call.expiresAt) });
     return { call: toCallWire(current), roomUrl: call.roomUrl, token };
+  }
+
+  /** #17 — the transcripts of the consult's transcribed calls, oldest first. The claimer only. */
+  static async transcripts(clinicianId: string, consultId: string): Promise<{ patientId: string; transcripts: CallTranscriptWire[] }> {
+    const c = await this.forClaimer(clinicianId, consultId);
+    await liveCall(consultId); // ends an expired one in place
+    const calls = await prisma.consultCall.findMany({ where: { consultId, transcribed: true }, orderBy: { createdAt: "asc" }, take: 50 });
+    const transcripts: CallTranscriptWire[] = [];
+    for (const call of calls) transcripts.push(await this.transcriptOf(call));
+    return { patientId: c.patientId, transcripts };
+  }
+
+  /**
+   * Fetched from Daily once, after the call: every finished session of the
+   * room, speakers named from the meeting's participants, stored on the call;
+   * Daily's copies are then deleted. Failures are not stored (next read retries).
+   */
+  private static async transcriptOf(call: ConsultCall): Promise<CallTranscriptWire> {
+    const base = { callId: call.id, startedAt: (call.answeredAt ?? call.createdAt).toISOString(), endedAt: call.endedAt ? call.endedAt.toISOString() : null };
+    if (call.transcriptStatus === "ready" || call.transcriptStatus === "empty") return { ...base, status: call.transcriptStatus, text: call.transcript };
+    if (call.state !== "ENDED") return { ...base, status: "live", text: null };
+    if (!call.roomId) return { ...base, status: "unavailable", text: null };
+    const store = async (status: "ready" | "empty", text: string | null) => {
+      await prisma.consultCall.update({ where: { id: call.id }, data: { transcriptStatus: status, transcript: text, transcriptAt: new Date() } });
+      return { ...base, status, text } as CallTranscriptWire;
+    };
+    try {
+      const sessions = await roomTranscripts(call.roomId);
+      if (sessions.some((t) => t.status === "t_in_progress")) return { ...base, status: "processing", text: null };
+      const done = sessions.filter((t) => t.status === "t_finished" && t.isVttAvailable !== false);
+      if (!done.length) {
+        const waited = call.endedAt ? Date.now() - call.endedAt.getTime() : 0;
+        return waited > TRANSCRIPT_GIVE_UP_MS ? store("empty", null) : { ...base, status: "processing", text: null };
+      }
+      const parts: string[] = [];
+      for (const t of done) {
+        // Speakers as roles only — a name or anything unrecognised becomes "Speaker".
+        const lines = parseVtt(await transcriptVtt(t.transcriptId), await meetingRoles(t.mtgSessionId)).map((l) => ({ ...l, speaker: l.speaker === "Doctor" || l.speaker === "Patient" ? l.speaker : null }));
+        if (lines.length) parts.push(renderLines(lines));
+      }
+      const out = await store(parts.length ? "ready" : "empty", parts.length ? parts.join("\n\n") : null);
+      for (const t of done) void deleteTranscript(t.transcriptId);
+      return out;
+    } catch (e) {
+      if (e instanceof VideoNotConfigured) return { ...base, status: "unavailable", text: null };
+      console.warn("[video] transcript fetch failed", (e as Error)?.message);
+      return { ...base, status: "unavailable", text: null };
+    }
   }
 
   /** For the thread view: every call of the consult, oldest first (ids, states, times). */

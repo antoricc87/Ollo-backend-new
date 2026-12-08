@@ -48,6 +48,7 @@ export default class Routes {
     this.app.post("/api/seam/consults/:id/call", logSeamAccess("consult.call.start"), requireSeamKey, requireClinician, Phase1.callStart);
     this.app.put("/api/seam/consults/:id/record", logSeamAccess("consult.record.publish"), requireSeamKey, requireClinician, Phase1.consultRecord);
     this.app.post("/api/seam/consults/:id/call/end", logSeamAccess("consult.call.end"), requireSeamKey, requireClinician, Phase1.callEnd);
+    this.app.get("/api/seam/consults/:id/call-transcripts", logSeamAccess("consult.call.transcripts"), requireSeamKey, requireClinician, Phase1.callTranscripts);
     this.app.get("/api/seam/events", logSeamAccess("events"), requireSeamKey, Phase1.events);
     this.app.get("/api/seam/whoami", logSeamAccess("whoami"), requireSeamKey, requireClinician, SeamHandler.whoami);
   }

@@ -137,6 +137,13 @@ class Phase1Handler {
     res.status(200).json(Util.success({ call: r.call }, "Call ended"));
   });
 
+  /** #17 — the claimer reads the transcripts of the consult's transcribed calls (test mode) → {transcripts}. */
+  callTranscripts = run("Consult call transcripts", async (req, res) => {
+    const r = await ConsultCallService.transcripts(caller(req).id, String(req.params.id));
+    req.seam = { ...req.seam, patientId: r.patientId };
+    res.status(200).json(Util.success({ transcripts: r.transcripts }, "Call transcripts"));
+  });
+
   /** #16 — the claimer shares the finished visit with the patient (idempotent; republish after an addendum) → {record, created}. */
   consultRecord = run("Consult record publish", async (req, res) => {
     const parsed = consultRecordSchema.safeParse(req.body);
