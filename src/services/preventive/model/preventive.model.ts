@@ -10,6 +10,7 @@ import { lastDoneByItem, LabPoint } from "../domain/history";
 import { buildPanel } from "../../labs_journey/domain/screening.rules";
 import { OPTIONAL } from "../domain/optional";
 import { buildPlan, withDates } from "../domain/plan";
+import { bySystem, forLine, typeCounts } from "../domain/systems";
 import { checkWords, fallbackWords, PlanWords, reconcile, Reconciled, StoredItem, wordsKey, wordsPrompt, WORDS_SCHEMA } from "../domain/saved";
 import { OptionalItem, PreventivePlan, ServiceType, TYPE_LABEL, TYPE_ORDER } from "../domain/types";
 
@@ -51,17 +52,26 @@ const historyFor = async (patientId: string, patient: any, profile: ReturnType<t
 };
 
 /** The plan for one person, COMPUTED from the record, with when each item was last done and is next due. */
-export const computePlan = async (patientId: string): Promise<(PreventivePlan & { history: History }) | null> => {
+export const computePlan = async (patientId: string): Promise<(PreventivePlan & { history: History; forLine: string }) | null> => {
   const patient = await getPatientById(patientId);
   if (!patient) return null;
   const profile = buildScreeningProfile(patient);
   const history = await historyFor(patientId, patient, profile);
-  return { ...buildPlan(profile, history), history };
+  return { ...buildPlan(profile, history), history, forLine: forLine(profile) };
 };
 
 /** What the app draws. */
 export type PlanView = {
   headline: string;
+  /** Who the plan is for, code-built from the record ("For a 39-year-old man who smokes."). */
+  forLine: string;
+  /** Items in the plan now (planned, added, coming); up-to-date ones are not counted. */
+  recommendations: number;
+  /** The chip row: Biomarkers (distinct, across the lab items) · Diagnostics · Procedures · Vaccines · Checks. */
+  byType: { type: ServiceType; label: string; count: number }[];
+  /** The page's layout since Dec 8 2026: the live items by body system. */
+  systems: { key: string; label: string; line: string; items: any[] }[];
+  /** By type — the layout before Dec 8 2026, kept for installed apps. */
   groups: { type: ServiceType; label: string; line: string; items: any[] }[];
   upToDate: any[];
   /** Every other test, minus what they already added. */
@@ -94,12 +104,18 @@ const writeWords = async (patientId: string, rows: Reconciled["rows"], write: bo
   }
 };
 
-const toView = (rows: Reconciled["rows"], words: PlanWords, optional: OptionalItem[], approvedAt: Date | null, booked: Record<string, { id: string; startsAt: string; place: string }> = {}): PlanView => {
+const toView = (rows: Reconciled["rows"], words: PlanWords, optional: OptionalItem[], approvedAt: Date | null, booked: Record<string, { id: string; startsAt: string; place: string }> = {}, who = ""): PlanView => {
   const live = rows.filter((r) => r.status !== "up_to_date");
   const order = { planned: 0, added: 1, coming: 2 } as Record<string, number>;
   const added = new Set(rows.filter((r) => r.status === "added").map((r) => r.key));
+  const entry = (r: Reconciled["rows"][number]) => ({ ...r.snapshot, status: r.status, addedBy: r.addedBy, booking: booked[r.key] ?? null });
+  const liveEntries = live.map(entry) as any[];
   return {
     headline: words.headline,
+    forLine: who,
+    recommendations: live.length,
+    byType: typeCounts(liveEntries),
+    systems: bySystem(liveEntries),
     groups: TYPE_ORDER.map((type) => ({
       type,
       label: TYPE_LABEL[type],
@@ -159,7 +175,7 @@ export const loadPlan = async (patientId: string, opts: { words?: boolean } = {}
   }
   // Each item's next confirmed appointment, so the plan says "Booked · Tue 25 Nov".
   const booked = await upcomingByItem(patientId).catch(() => ({}));
-  return toView(rows, words, computed.optional, plan.approvedAt, booked);
+  return toView(rows, words, computed.optional, plan.approvedAt, booked, computed.forLine);
 };
 
 /** Add an optional test to the plan (the person's choice), or take it out. */
