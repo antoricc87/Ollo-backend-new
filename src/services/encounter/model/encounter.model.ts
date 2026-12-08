@@ -128,6 +128,8 @@ const view = (
  */
 export type CheckinThreadView = {
   id: string;
+  /** A warning sign matched and the patient hasn't chosen yet (doctor now / more questions): nothing is asked, no buttons. */
+  escalated?: boolean;
   about: string;
   /** active = interview in progress · paused = End tapped (answers kept) · assessed = ended with an assessment · halted = crisis stop · closed = finished elsewhere. */
   state: "active" | "paused" | "assessed" | "halted" | "closed" | "followup";
@@ -838,6 +840,31 @@ class EncounterService {
     await logEvent(id, "asking", { slotKey }, slotKey ?? undefined);
   }
 
+  /**
+   * THE ESCALATION HOLD (Dec 8 2026). On the turn a warning-sign criterion
+   * trips mid-interview, the interview stops asking: no next question, no
+   * answer buttons, until the patient chooses — ask an Ollo doctor now, or
+   * answer a few more questions (continue_after_escalation). Before this the
+   * app drew the next slot's buttons under the escalation message although
+   * the reply had not asked it. Event-logged; the latest hold / continue wins.
+   */
+  async holdForEscalation(id: string) {
+    await logEvent(id, "escalation_hold", {});
+  }
+
+  /** The patient chose to keep answering. Scoped to their own check-in; false when there was no hold. */
+  async continueAfterEscalation(patientId: string, id: string) {
+    const row = await prisma.encounter.findFirst({ where: { id, patientId }, select: { id: true } });
+    if (!row || !(await this.escalationHeld(id))) return false;
+    await logEvent(id, "escalation_continue", {});
+    return true;
+  }
+
+  async escalationHeld(id: string): Promise<boolean> {
+    const last = await prisma.encounterEvent.findFirst({ where: { encounterId: id, kind: { in: ["escalation_hold", "escalation_continue"] } }, orderBy: { seq: "desc" }, select: { kind: true } });
+    return last?.kind === "escalation_hold";
+  }
+
   async askingFor(id: string): Promise<string | null> {
     const last = await prisma.encounterEvent.findFirst({ where: { encounterId: id, kind: "asking" }, orderBy: { seq: "desc" }, select: { payload: true } });
     return ((last?.payload as any)?.slotKey as string | null) ?? null;
@@ -926,14 +953,17 @@ class EncounterService {
       return typeof v !== "string" || v.trim().length > 0;
     };
     const required = protocol.slots.filter((s) => s.required);
-    const step = active ? questionFor(state, protocol, await this.askingFor(row.id)) : null;
+    // While an escalation waits for the patient's choice, nothing is asked (and no buttons are drawn).
+    const held = active ? await this.escalationHeld(row.id) : false;
+    const step = active && !held ? questionFor(state, protocol, await this.askingFor(row.id)) : null;
 
     return {
       id: row.id,
+      escalated: held,
       about: protocol.title,
       state: recordState(row, !!assessed),
       progress: { covered: required.filter((s) => answered(s.key) || state.askedKeys.indexOf(s.key) >= 0).length, total: required.length },
-      historyComplete: historyComplete(state, protocol),
+      historyComplete: !held && historyComplete(state, protocol),
       question:
         step && step.kind === "ask"
           ? { slotKey: step.slot.key, prompt: step.slot.prompt, kind: step.slot.kind, options: step.slot.options ?? null, range: step.slot.range ?? null, body: bodyFor(protocol.key, step.slot.key) }

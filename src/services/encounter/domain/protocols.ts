@@ -261,7 +261,7 @@ export const PROTOCOLS: Protocol[] = [
     opener: "Tell me what's going on and I'll get it written down.",
     source: BATES,
     slots: tail(
-      associated("Is any of this happening as well?", "Fever", "Unexplained weight loss", "Short of breath", "Chest pain", "Fainting", "None of these"),
+      associated("Is any of this happening as well?", "Fever", "Unexplained weight loss", "Short of breath", "Chest pain", "Fainting"),
       [{ key: "what", kind: "freetext", prompt: "In your own words, what's bothering you most?", required: true }]
     ),
   },

@@ -15,7 +15,7 @@ import { suggestMeal } from "./suggest.tools";
 import { portionCheck } from "./portion.tools";
 import { getMealPlan, saveMealPlan } from "./mealplan.tools";
 import { editWorkout, editWorkoutPlan, generateWorkout, generateWorkoutPlan, moveWorkout, saveWorkoutPlan, updateTrainingProfile } from "./workoutplan.tools";
-import { askFollowup, assessCheckin, endCheckin, getCheckins, recheckCheckin, recordCheckin, recordCheckinRoute, recordFollowup, resumeCheckin, startCheckin } from "./checkin.tools";
+import { askFollowup, assessCheckin, continueAfterEscalation, endCheckin, getCheckins, recheckCheckin, recordCheckin, recordCheckinRoute, recordFollowup, resumeCheckin, startCheckin } from "./checkin.tools";
 import { deleteFavorite, saveFavorite } from "./favorite.tools";
 import { getWeekReview } from "./review.tools";
 import { undoLastLog } from "./undo.tools";
@@ -46,6 +46,7 @@ export const registry = new ToolRegistry().register(
   startCheckin,
   recordCheckin,
   resumeCheckin,
+  continueAfterEscalation,
   endCheckin,
   assessCheckin,
   getCheckins,

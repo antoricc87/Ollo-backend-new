@@ -38,7 +38,7 @@ export const PACKS: Record<PackKey, { title: string; covers: string; tools: stri
   symptoms: {
     title: "Symptoms and check-ins",
     covers: "a symptom being discussed, an ongoing or past check-in, how a symptom is going",
-    tools: ["record_checkin", "resume_checkin", "end_checkin", "assess_checkin", "get_checkins"],
+    tools: ["record_checkin", "continue_after_escalation", "resume_checkin", "end_checkin", "assess_checkin", "get_checkins"],
   },
   body: {
     title: "Body and plan",

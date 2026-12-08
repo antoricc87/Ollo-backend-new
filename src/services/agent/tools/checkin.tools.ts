@@ -10,7 +10,7 @@ import encounterService from "../../encounter/model/encounter.model";
 import { AssessmentRejected, buildAssessment, NEXT_STEP_KINDS } from "../../encounter/domain/assessment";
 import { resolveProtocol } from "../../encounter/domain/protocols";
 import { historyComplete, isSafetySlot, questionFor, shouldHalt } from "../../encounter/domain/stateMachine";
-import { escalationFor } from "../../encounter/domain/escalation";
+import { escalationFor, type EscalationScript } from "../../encounter/domain/escalation";
 import { RouteChoice } from "../../encounter/domain/rescreen";
 import { Protocol, SlotValue, TrippedFlag } from "../../encounter/domain/types";
 
@@ -67,6 +67,30 @@ const protocolPlan = (protocol: Protocol, state: { slots: Record<string, unknown
     historyComplete: historyComplete(state as any, protocol),
   };
 };
+
+/**
+ * The escalation card (Dec 8 2026): the fixed copy plus what the app offers
+ * under it — "Ask an Ollo doctor now" (same-day level only: an emergency never
+ * becomes a consult) and, mid-interview, "Answer a few more questions".
+ */
+const escalationCard = (e: EscalationScript, checkinId: string, canContinue: boolean) => ({
+  type: "checkin_escalation",
+  title: e.title,
+  data: { ...e, checkinId, canAskDoctor: e.level === "SEEK_CARE_NOW", canContinue },
+});
+
+/** What the model says on the turn a criterion trips. The card carries the buttons; the reply points to them. */
+const ESCALATION_NOTE = (e: EscalationScript, interview = true) =>
+  `They matched a published criterion. Say so plainly THIS TURN: the criterion, who publishes it, and the action from the escalation as given. Do not soften it, do not wait for the assessment, do not add a diagnosis. ${
+    e.level === "SEEK_CARE_NOW"
+      ? `Then, in one line, point to the card: they can ask an Ollo doctor now (it sends what they've told you, and a doctor picks it up)${interview ? ", or answer a few more questions first so the doctor gets a fuller picture" : ""}. Do not offer to write a message to their care team.`
+      : interview
+      ? "Then, in one line, say they can answer a few more questions afterwards if they want (the card's button). Do not offer to write a message to their care team."
+      : "Do not offer to write a message to their care team."
+  } Ask NO interview question this turn — nothing else with a question mark.`;
+
+const ESCALATION_WAITING_NOTE =
+  "Recorded. The warning sign they matched earlier still stands, and they have not chosen yet: ask nothing from the interview. In one or two lines, acknowledge what they said and point to the card's two choices — ask an Ollo doctor now, or answer a few more questions. If they clearly say they want to carry on with the questions, call continue_after_escalation.";
 
 /**
  * What record/assess say when nothing is running in this thread — the person
@@ -162,6 +186,23 @@ export const startCheckin = defineTool({
     const protocol = resolveProtocol(started.complaintKey);
     const plan = active ? protocolPlan(protocol, active.state) : null;
 
+    // Their opening words already matched a criterion: the interview holds until they choose, as in record_checkin.
+    if (started.escalation && active && !shouldHalt(active.state.redFlags)) {
+      await encounterService.holdForEscalation(started.id);
+      return {
+        result: {
+          checkinId: started.id,
+          about: started.complaintTitle,
+          ...(plan ? { covers: plan.covers, historyComplete: plan.historyComplete } : {}),
+          askNext: null,
+          trippedNow: flagView(active.state.redFlags),
+          escalation: started.escalation,
+          note: `Record anything their messages already answer (record_checkin, same turn). ${ESCALATION_NOTE(started.escalation)}`,
+        },
+        cards: [escalationCard(started.escalation, started.id, true)],
+      };
+    }
+
     return {
       result: {
         checkinId: started.id,
@@ -250,6 +291,31 @@ export const recordCheckin = defineTool({
       };
     }
 
+    /**
+     * A criterion tripped (or tripped earlier and they have not chosen yet):
+     * the interview holds. No askNext, and the app draws no answer buttons
+     * (threadView reads the same hold) until they choose on the card — an
+     * Ollo doctor now, or a few more questions (continue_after_escalation).
+     */
+    if (newFlags.length && escalation) await encounterService.holdForEscalation(active.row.id);
+    const held = newFlags.length > 0 || (await encounterService.escalationHeld(active.row.id));
+    if (held) {
+      const plan = protocolPlan(after.protocol, after.state, asking);
+      return {
+        result: {
+          recorded: answers.length - unplaced.length + own.added,
+          unplaced: unplaced.length ? unplaced : undefined,
+          covers: plan.covers,
+          askNext: null,
+          historyComplete: plan.historyComplete,
+          matchedNow: flagView(newFlags),
+          escalation: newFlags.length ? escalation : null,
+          note: newFlags.length ? ESCALATION_NOTE(escalation) : ESCALATION_WAITING_NOTE,
+        },
+        cards: newFlags.length && escalation ? [escalationCard(escalation, active.row.id, true)] : [],
+      };
+    }
+
     return {
       result: {
         recorded: answers.length - unplaced.length + own.added,
@@ -257,10 +323,8 @@ export const recordCheckin = defineTool({
         ...(ownNote ? { followUpNote: ownNote } : {}),
         ...protocolPlan(after.protocol, after.state, asking),
         matchedNow: flagView(newFlags),
-        escalation: newFlags.length ? escalation : null,
-        note: newFlags.length
-          ? "They matched a published criterion. Say so plainly THIS TURN, with the criterion and who publishes it, and give the action from the escalation. Do not soften it, do not wait for the assessment."
-          : historyComplete(after.state as any, after.protocol)
+        escalation: null,
+        note: historyComplete(after.state as any, after.protocol)
           ? ownQuestionsLeft(after.state as any) > 0
             ? `The standard questions are covered. Now YOUR follow-ups: you have asked ${MAX_OWN_QUESTIONS - ownQuestionsLeft(after.state as any)} of up to ${MAX_OWN_QUESTIONS}. Ask the ONE question a careful clinician would ask next, given where it is, how it is behaving and what is on this person's record — it must be the last sentence of your message. On their reply, record it with \`followUp: {answer}\` (the question is taken from your message). If nothing more would change what you say, call assess_checkin now instead.`
             : "Your follow-ups are used up — call assess_checkin now rather than asking anything else."
@@ -268,7 +332,35 @@ export const recordCheckin = defineTool({
           ? "Something could not be recorded (see `unplaced`): if they did answer it, record it again with their own words as `text` — do not ask it a second time. Then ask ONE question: `askNext`, the way its `how` says."
           : "Ask ONE question in this reply: `askNext`, the way its `how` says. Nothing else with a question mark.",
       },
-      cards: newFlags.length && escalation ? [{ type: "checkin_escalation", title: escalation.title, data: escalation }] : [],
+      cards: [],
+    };
+  },
+});
+
+/**
+ * "Answer a few more questions" (Dec 8 2026): after a warning-sign match the
+ * interview holds until the patient chooses. This is the choice to carry on —
+ * the doctor then gets a fuller pre-screen. The escalation still stands.
+ */
+export const continueAfterEscalation = defineTool({
+  name: "continue_after_escalation",
+  description:
+    "After a warning-sign match held the check-in: call ONLY when they choose to answer more questions (the card's button sends \"I'll answer a few more questions first.\", or they say so in their own words). Returns what to ask next. Never call it on your own initiative.",
+  schema: z.object({}),
+  risk: "read",
+  async run(ctx) {
+    const active = await encounterService.activeForThread(ctx.patientId, ctx.threadId);
+    if (!active) return { result: NO_CHECKIN };
+    await encounterService.continueAfterEscalation(ctx.patientId, active.row.id);
+    const plan = protocolPlan(active.protocol, active.state, await encounterService.askingFor(active.row.id));
+    return {
+      result: {
+        continued: true,
+        ...plan,
+        note: plan.historyComplete
+          ? "The standard questions are covered. Ask your ONE most useful follow-up, or call assess_checkin. The warning sign they matched still stands: do not soften it or say it no longer applies."
+          : "Carry on: ask ONE question in this reply, `askNext`, the way its `how` says. The warning sign they matched still stands: do not soften it or say it no longer applies.",
+      },
     };
   },
 });
@@ -524,12 +616,12 @@ export const recheckCheckin = defineTool({
         escalation,
         ...(unmatched.length ? { notAnOption: unmatched } : {}),
         note: escalation
-          ? "They matched a published criterion. Say so plainly THIS TURN, with the criterion and who publishes it, and give the action from the escalation. Do not soften it. Follow-ups on this check-in stop here — its route is the next step."
+          ? `${ESCALATION_NOTE(escalation, false)} Follow-ups on this check-in stop here — its route is the next step.`
           : unmatched.length
           ? "Nothing on the warning-sign list matched. Something they said is not on the list (notAnOption): say that it is new and offer to go through it as a fresh check-in (start_checkin with newEpisode). Then finish the follow-up reply."
           : "None of the warning signs is new. Finish the follow-up reply (the `say` lines and, if there is one, the offer) — say nothing about what this means.",
       },
-      cards: escalation ? [{ type: "checkin_escalation", title: escalation.title, data: escalation }] : [],
+      cards: escalation ? [escalationCard(escalation, picked.id, false)] : [],
     };
   },
 });

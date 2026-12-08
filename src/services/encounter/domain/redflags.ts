@@ -177,6 +177,19 @@ export const RULES: RedFlagRule[] = [
     source: NICE,
   },
   {
+    // Dec 8 2026: the catch-all protocol asked these five as its warning-sign
+    // question but no rule read them, so a match escalated nothing (seen with
+    // weight loss + breathlessness). Same-day, like the other systemic rules.
+    // NEEDS CLINICAL REVIEW with the rest of this table (see the header).
+    id: "general.systemic",
+    level: "SEEK_CARE_NOW",
+    complaint: "general_unwell",
+    slotKey: "associated",
+    labels: ["Fever", "Unexplained weight loss", "Short of breath", "Chest pain", "Fainting"],
+    criterion: "Feeling unwell with a fever, unexplained weight loss, breathlessness, chest pain or fainting needs to be assessed the same day.",
+    source: NHS,
+  },
+  {
     id: "mood.self_harm",
     level: "EMERGENCY",
     complaint: "low_mood",
