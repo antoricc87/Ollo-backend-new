@@ -2142,6 +2142,8 @@ model ConsultRecord {
   /// [{specialty, reason, body}]
   referrals         Json           @default("[]")
   version           Int            @default(1)
+  /// When the patient first opened it (Dec 9 2026) — the dashboard's "Your visit summary is ready" row stops then.
+  patientViewedAt   DateTime?
   createdAt         DateTime       @default(now())
   updatedAt         DateTime       @updatedAt
 }

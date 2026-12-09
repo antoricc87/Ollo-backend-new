@@ -6,6 +6,7 @@ import EncounterService from "../encounter/model/encounter.model";
 import { cleanContent, ConsultThreadService, MAX_MESSAGE_CHARS } from "../seam/phase1/consultThread.model";
 import { ConsultCallService } from "../seam/phase1/consultCall.model";
 import { ConsultRecordService } from "../seam/phase1/consultRecord.model";
+import { ActiveCareService } from "../seam/phase1/activeCare.model";
 import prisma from "../../utility/prismaClient";
 import { parseDoc, renderPdf } from "./visitDocuments";
 
@@ -50,6 +51,8 @@ export default class Routes {
         return res.status(500).json(Util.error({}, "Could not send the request"));
       }
     });
+    // Everything open with a doctor, for the dashboard strip (before /:id). Read-only: never marks messages read.
+    this.app.get("/api/consults/active", verifyToken, handler("load your active care", (p) => ActiveCareService.forPatient(p), "Active care fetched"));
     this.app.get("/api/consults", verifyToken, handler("list consults", (p) => PatientConsultService.list(p), "Consults fetched"));
     this.app.get("/api/consults/:id", verifyToken, handler("fetch the consult", (p, req) => PatientConsultService.get(p, String(req.params.id)), "Consult fetched"));
     // The consult's conversation with the doctor who picked it up (not Ollie, not the care-team chat).

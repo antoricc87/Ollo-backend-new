@@ -289,4 +289,10 @@ describe("patient list: the live call (Dec 9 2026)", () => {
     expect(c.liveCall).toBeNull();
     expect(mockPrisma.consultRequest.findMany.mock.calls[0][0].where).toEqual({ patientId: "p-1" });
   });
+  it("carries the doctor's unread messages (Dec 9 2026)", async () => {
+    mockPrisma.consultRequest.findMany.mockResolvedValueOnce([{ ...row([]), _count: { messages: 3 } }, row([])]);
+    const [a, b] = await PatientConsultService.list("p-1");
+    expect([a.unreadCount, b.unreadCount]).toEqual([3, 0]);
+    expect(mockPrisma.consultRequest.findMany.mock.calls[0][0].include._count.select.messages.where).toEqual({ senderType: "CLINICIAN", readAt: null });
+  });
 });

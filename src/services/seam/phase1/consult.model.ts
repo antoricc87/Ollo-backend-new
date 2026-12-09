@@ -276,7 +276,7 @@ export const requestConsultForEncounter = async (encounterId: string): Promise<C
 type LiveCallRow = { id: string; state: "RINGING" | "ACTIVE" | "ENDED"; createdAt: Date; transcribed: boolean };
 const RING_FRESH_MS = 2 * 60_000; // = RING_TIMEOUT_MS (consultCall.model): older and still ringing is about to be marked missed
 
-const patientView = (c: ConsultRequest & { claimedBy: { firstName: string; lastName: string } | null; record?: { id: string } | null; calls?: LiveCallRow[] }) => ({
+const patientView = (c: ConsultRequest & { claimedBy: { firstName: string; lastName: string } | null; record?: { id: string } | null; calls?: LiveCallRow[]; _count?: { messages: number } }) => ({
   id: c.id,
   encounterId: c.encounterId,
   urgency: c.urgency,
@@ -284,6 +284,8 @@ const patientView = (c: ConsultRequest & { claimedBy: { firstName: string; lastN
   clinicianName: c.claimedBy ? `${c.claimedBy.firstName} ${c.claimedBy.lastName}`.trim() : null,
   /** The doctor shared the finished visit (summary, note, referrals). */
   hasRecord: !!c.record,
+  /** The doctor's messages the patient hasn't opened the chat to see (Dec 9 2026; opening the chat reads them). */
+  unreadCount: c._count?.messages ?? 0,
   /**
    * The doctor's call that is ringing or under way (Dec 9 2026) — so the app's
    * incoming-call sheet can find it without reading the thread (reading marks
@@ -301,6 +303,7 @@ const claimerName = {
   claimedBy: { select: { firstName: true, lastName: true } },
   record: { select: { id: true } },
   calls: { where: { state: { in: ["RINGING", "ACTIVE"] as CallState[] } }, orderBy: { createdAt: "desc" as const }, take: 1, select: { id: true, state: true, createdAt: true, transcribed: true } },
+  _count: { select: { messages: { where: { senderType: "CLINICIAN" as const, readAt: null } } } },
 } satisfies Prisma.ConsultRequestInclude;
 
 export class PatientConsultService {

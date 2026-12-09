@@ -100,6 +100,9 @@ export class ConsultRecordService {
   static async forPatient(patientId: string, consultId: string): Promise<RecordWire | null | undefined> {
     const c = await prisma.consultRequest.findFirst({ where: { id: consultId, patientId }, select: { id: true, record: true } });
     if (!c) return undefined;
-    return c.record ? toWire(c.record) : null;
+    if (!c.record) return null;
+    // First time the patient opens it: the dashboard's "summary is ready" row goes (Dec 9 2026).
+    if (!c.record.patientViewedAt) await prisma.consultRecord.updateMany({ where: { consultId: c.id, patientViewedAt: null }, data: { patientViewedAt: new Date() } });
+    return toWire(c.record);
   }
 }
