@@ -48,9 +48,19 @@ export const recapLines = (state: EncounterState, protocol: Protocol): RecapLine
   return lines;
 };
 
-/** One line per tripped criterion, with the body that publishes it. */
+/**
+ * Clinician-facing: one line per rule that fired — its id, level, the full
+ * criterion with its source, and the patient's answers that fired it. Rules
+ * fire on ANY one listed answer, so the patient may meet only part of the
+ * criterion; the answers say which part (Dec 9 2026).
+ */
 export const flagLines = (state: EncounterState): string[] =>
-  state.redFlags.map((f) => `${f.criterion} (${f.source.org}, ${f.source.year})`);
+  state.redFlags.map(
+    (f) =>
+      `Rule that fired: ${f.ruleId} (${f.level === "EMERGENCY" ? "emergency" : "same day"}) — "${f.criterion}" (${f.source.org}, ${f.source.year}). Patient's matching answers: ${
+        f.matched?.length ? f.matched.join("; ") : "their own words (text screen)"
+      }.`
+  );
 
 /**
  * The clinician handout. Carries its own provenance line: whoever reads this
@@ -78,7 +88,7 @@ export const handout = (
 
   if (state.redFlags.length) {
     out.push("");
-    out.push("CRITERIA THE PATIENT MATCHED");
+    out.push("RULES THAT FIRED");
     for (const line of flagLines(state)) out.push(`- ${line}`);
   }
 

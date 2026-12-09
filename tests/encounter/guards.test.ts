@@ -1,15 +1,16 @@
 import { sanitize } from "../../src/services/encounter/llm/slotFill";
 import { escalationFor, NEUTRAL_CLOSE } from "../../src/services/encounter/domain/escalation";
 import { byKey, slug } from "../../src/services/encounter/domain/protocols";
-import { RULES } from "../../src/services/encounter/domain/redflags";
+import { evaluateSlots, reportedLines, RULES, withMatches, youSaid } from "../../src/services/encounter/domain/redflags";
+import { emptyState } from "../../src/services/encounter/domain/types";
 import { Protocol, Slot, TrippedFlag } from "../../src/services/encounter/domain/types";
 import { lintOutput } from "../../src/services/agent/safety/lint";
 
 const chest = byKey("chest_discomfort") as Protocol;
 const slotFor = (key: string): Slot => chest.slots.find((s) => s.key === key)!;
-const flag = (ruleId: string): TrippedFlag => {
+const flag = (ruleId: string, matched: string[] = []): TrippedFlag => {
   const r = RULES.find((x) => x.id === ruleId)!;
-  return { ruleId: r.id, level: r.level, criterion: r.criterion, source: r.source };
+  return { ruleId: r.id, level: r.level, criterion: r.criterion, source: r.source, matched };
 };
 
 describe("slot-fill sanitiser", () => {
@@ -55,10 +56,23 @@ describe("escalation copy", () => {
     expect(s!.action).toContain("112");
   });
 
-  it("shows the matched criterion with its source, rather than a verdict", () => {
-    const s = escalationFor([flag("cardiac.radiating")], "US");
-    expect(s!.criteria[0]).toContain("American Heart Association");
-    expect(s!.body).toContain("I can't tell you how serious");
+  it("says what the patient reported, never the criterion or who publishes it (Dec 9 2026)", () => {
+    const s = escalationFor([flag("cardiac.radiating", ["Cold sweat"])], "US")!;
+    expect(s.reported).toEqual(["Cold sweat"]);
+    expect(s.criteria).toEqual([]);
+    expect(JSON.stringify(s)).not.toMatch(/American Heart Association|heart attack|NICE|NHS/);
+    expect(s.body).toContain("I can't tell you how serious");
+  });
+
+  it("the knee case: only \"I can't put weight on it\" — no hot-and-red-with-fever criterion, no NICE, a calm same-day card", () => {
+    const s = escalationFor([flag("joint.septic", ["I can't put weight on it"])], "US")!;
+    expect(s.level).toBe("SEEK_CARE_NOW");
+    expect(s.title).toBe("Let's get this checked today");
+    expect(s.reported).toEqual(["You can't put weight on it"]);
+    expect(s.criteria).toEqual([]);
+    expect(JSON.stringify(s)).not.toMatch(/hot and red|fever|NICE|Clinical Knowledge/i);
+    expect(s.action).toMatch(/An Ollo doctor can look at what you've told me now/);
+    expect(s.footnote).toMatch(/If it gets much worse.*urgent care.*911/);
   });
 
   it("gives self-harm the crisis script and no criteria list", () => {
@@ -82,5 +96,34 @@ describe("escalation copy", () => {
       }
     }
     expect(lintOutput(NEUTRAL_CLOSE)).toEqual([]);
+  });
+});
+
+describe("honest reasons (Dec 9 2026)", () => {
+  const knee = () => ({ ...emptyState("joint_pain", "My knee hurts", 1), slots: { joint_features: [slug("I can't put weight on it")] } } as any);
+
+  it("records which of the rule's answers the patient actually picked — matching itself is unchanged (any one fires)", () => {
+    const st = knee();
+    const rule = RULES.find((r) => r.id === "joint.septic")!;
+    st.slots[rule.slotKey] = [slug("I can't put weight on it")];
+    const f = evaluateSlots(st).find((x) => x.ruleId === "joint.septic")!;
+    expect(f.level).toBe(rule.level);
+    expect(f.matched).toEqual(["I can't put weight on it"]);
+  });
+
+  it("fills `matched` in for flags stored before it existed", () => {
+    const st = knee();
+    const rule = RULES.find((r) => r.id === "joint.septic")!;
+    st.slots[rule.slotKey] = [slug("I can't put weight on it")];
+    const old = { ruleId: rule.id, level: rule.level, criterion: rule.criterion, source: rule.source } as TrippedFlag;
+    expect(withMatches([old], st)[0].matched).toEqual(["I can't put weight on it"]);
+  });
+
+  it("reads first-person answers back in the second person, once each", () => {
+    expect(youSaid("I can't put weight on it")).toBe("You can't put weight on it");
+    expect(youSaid("My leg feels weak")).toBe("Your leg feels weak");
+    expect(youSaid("Fever")).toBe("Fever");
+    const a = flag("joint.septic", ["Fever"]);
+    expect(reportedLines([a, { ...a, ruleId: "x" }])).toEqual(["Fever"]);
   });
 });

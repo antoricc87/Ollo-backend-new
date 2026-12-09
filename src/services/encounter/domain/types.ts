@@ -46,9 +46,16 @@ export type RedFlagLevel = "EMERGENCY" | "SEEK_CARE_NOW";
 export type TrippedFlag = {
   ruleId: string;
   level: RedFlagLevel;
-  /** The criterion in plain language — what the user is being asked to check against. */
+  /** The full criterion of the rule that fired. Clinician-facing (handout, event log) — never quoted to the patient (Dec 9 2026). */
   criterion: string;
   source: PanelSource;
+  /**
+   * The patient's own answers that fired it (option labels, as they picked them).
+   * Rules fire on ANY one label, so these are often a part of the criterion:
+   * the patient is told what they reported, never the criterion. Empty for the
+   * raw-text screen; filled in from the slots for flags stored before Dec 9 2026.
+   */
+  matched?: string[];
 };
 
 export type Phase =

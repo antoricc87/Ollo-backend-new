@@ -144,7 +144,8 @@ describe("(c) sameDayTurn — the turn's post-reply check", () => {
     at(row, state({ what: "x", associated: ["short_of_breath"] }));
     enc.escalationHeld.mockResolvedValue(true);
     const out: any = await sameDayTurn("p-1", "t-1", "Please contact your doctor today.", []);
-    expect(out.card.data.criteria.length).toBe(1);
+    expect(out.card.data.reported).toEqual(["Short of breath"]);
+    expect(out.card.data.criteria).toEqual([]);
     expect(out.card.data.canContinue).toBe(true);
     expect(enc.recordSameDayAdvice).not.toHaveBeenCalled();
     expect(enc.holdForEscalation).not.toHaveBeenCalled();

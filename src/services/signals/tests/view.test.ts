@@ -158,6 +158,10 @@ describe("C6 · linked to a check-in, getting worse", () => {
     const card2 = dataCard(finding({ encounterId: "e1" }), ctx({ linked: { card: checkinCard(flagged), due: false, threadId: "t9", complaintText: "x", checkIns: 1 } }));
     expect(card2.concern?.label).toBe("Act");
   });
+  it("a same-day warning gets the amber 'Check today' tag; an emergency keeps 'Warning sign' (Dec 9 2026)", () => {
+    expect(checkinCard(checkin({ warningSigns: ["You can't put weight on it"], warningLevel: "SEEK_CARE_NOW" })).tags.map((t) => t.key)).toContain("check_today");
+    expect(checkinCard(checkin({ warningSigns: ["Cold sweat"], warningLevel: "EMERGENCY" })).tags.map((t) => t.key)).toContain("warning");
+  });
   it("a finding that closed stays an OPEN signal while its check-in is followed, and Watch", () => {
     const followed = checkin();
     const c = dataCard(finding({ status: "RESOLVED", resolvedAt: "2026-10-11", closeReason: "quiet", encounterId: "e1" }), ctx({ linked: { card: checkinCard(followed), due: false, threadId: "t9", complaintText: "x", checkIns: 2 } }));

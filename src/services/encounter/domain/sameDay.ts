@@ -1,4 +1,5 @@
-import type { EscalationScript } from "./escalation";
+import { SAME_DAY_ACTION, SAME_DAY_TITLE, sameDayFootnote, type EscalationScript } from "./escalation";
+import type { Region } from "../../agent/safety/policy";
 
 /**
  * SAME-DAY CARE ALWAYS COMES WITH THE CARD (user ruling, Dec 8 2026).
@@ -113,18 +114,18 @@ export const collapseRepeat = (text: string) => {
 export const endsWithQuestion = (text: string) => /\?["')\]]*\s*$/.test(text.trim());
 export const withoutQuestions = (text: string) => dropSentences(text, (s) => /\?["')\]]*$/.test(s));
 
-const ACTION = "Contact your doctor today, or use an urgent care service. I'll keep everything you've told me ready to hand over.";
-
-/** The card's fixed copy for (b) and (c): same level as (a), no criterion, nobody named as the source. */
-export const sameDayScript = (from: "assessment" | "advice"): EscalationScript => ({
+/** The card's copy for (b) and (c): same level and look as (a), nothing reported by a rule, nobody named as a source. */
+export const sameDayScript = (from: "assessment" | "advice", region: Region | null = null): EscalationScript => ({
   level: "SEEK_CARE_NOW",
-  title: "Worth being seen today",
+  title: SAME_DAY_TITLE,
   body:
     from === "assessment"
       ? "From everything you've told me, the next step is to have a clinician look at this today."
       : "I suggested having this looked at today. An Ollo doctor can look at what you've told me now.",
+  reported: [],
   criteria: [],
-  action: ACTION,
+  action: SAME_DAY_ACTION,
+  footnote: sameDayFootnote(region),
 });
 
 /** What the clinician handout says about it (summary.ts). */

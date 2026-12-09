@@ -202,18 +202,53 @@ export const RULES: RedFlagRule[] = [
 
 const asArray = (v: unknown): string[] => (Array.isArray(v) ? v.map(String) : v === null || v === undefined ? [] : [String(v)]);
 
-const toFlag = (r: RedFlagRule): TrippedFlag => ({ ruleId: r.id, level: r.level, criterion: r.criterion, source: r.source });
+const toFlag = (r: RedFlagRule, matched: string[]): TrippedFlag => ({ ruleId: r.id, level: r.level, criterion: r.criterion, source: r.source, matched });
+
+/** The rule's labels the patient picked (matching itself is unchanged: any one fires it). */
+const matchesOf = (rule: RedFlagRule, state: EncounterState): string[] => {
+  const answered = asArray(state.slots[rule.slotKey]);
+  return rule.labels.filter((l) => answered.indexOf(slug(l)) >= 0);
+};
 
 /** Structured pass: which rules the currently answered slots trip. */
 export const evaluateSlots = (state: EncounterState): TrippedFlag[] => {
   const out: TrippedFlag[] = [];
   for (const rule of RULES) {
     if (rule.complaint && rule.complaint !== state.complaintKey) continue;
-    const answered = asArray(state.slots[rule.slotKey]);
-    if (!answered.length) continue;
-    const wanted = rule.labels.map(slug);
-    if (answered.some((a) => wanted.indexOf(a) >= 0)) out.push(toFlag(rule));
+    const matched = matchesOf(rule, state);
+    if (matched.length) out.push(toFlag(rule, matched));
   }
+  return out;
+};
+
+/** Flags stored before Dec 9 2026 carry no `matched`: read it back from the slots that fired them. */
+export const withMatches = (flags: TrippedFlag[], state: Pick<EncounterState, "slots" | "complaintKey">): TrippedFlag[] =>
+  flags.map((f) => {
+    if (f.matched) return f;
+    const rule = RULES.find((r) => r.id === f.ruleId);
+    return { ...f, matched: rule ? matchesOf(rule, state as EncounterState) : [] };
+  });
+
+/**
+ * What the patient reported, in their terms, for patient-facing copy (Dec 9
+ * 2026). The labels are first person ("I can't put weight on it"); these read
+ * back as "You can't put weight on it". No criterion, no publisher: a rule that
+ * fired on one answer is not a guideline the patient meets.
+ */
+export const youSaid = (label: string): string => {
+  const t = label
+    .trim()
+    .replace(/\bI'm\b/g, "you're")
+    .replace(/\bI've\b/g, "you've")
+    .replace(/\bI\b/g, "you")
+    .replace(/\bmy\b/gi, "your")
+    .replace(/\bme\b/gi, "you");
+  return t.charAt(0).toUpperCase() + t.slice(1);
+};
+
+export const reportedLines = (flags: TrippedFlag[]): string[] => {
+  const out: string[] = [];
+  for (const f of flags) for (const m of f.matched ?? []) if (out.indexOf(youSaid(m)) < 0) out.push(youSaid(m));
   return out;
 };
 
@@ -223,6 +258,7 @@ export const evaluateText = (text: string): TrippedFlag | null => {
   if (!hit) return null;
   return {
     ruleId: `text.${hit.category}`,
+    matched: [],
     level: "EMERGENCY",
     criterion: "What you described is on the list of things that are treated as an emergency.",
     source: NHS,

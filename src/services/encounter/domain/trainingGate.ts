@@ -1,3 +1,4 @@
+import { reportedLines } from "./redflags";
 import { warningSignsFor } from "./assessment";
 import { EncounterState, Protocol } from "./types";
 
@@ -104,7 +105,8 @@ export const trainingGateFor = (
     stopIf: warningSignsFor(protocol),
   };
   if (state.redFlags.length)
-    return { ...base, level: "hold", pending: false, reasons: state.redFlags.map((f) => f.criterion) };
+    // Read to the patient by Ollie: what they reported, never the criterion (Dec 9 2026).
+    return { ...base, level: "hold", pending: false, reasons: reportedLines(state.redFlags).length ? reportedLines(state.redFlags).map((r) => `you said: ${r.charAt(0).toLowerCase()}${r.slice(1)}`) : ["a warning sign from your check-in"] };
   if (EXERTION_PROTOCOLS.indexOf(protocol.key) >= 0)
     return { ...base, level: "hold", pending: false, reasons: [`${protocol.title.toLowerCase()} and exertion is a question for a clinician`] };
   // Ended before it finished (End tapped, or "I don't want a check-in"): they declined the screening, so go

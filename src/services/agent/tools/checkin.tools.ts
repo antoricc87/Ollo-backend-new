@@ -11,6 +11,7 @@ import { AssessmentRejected, buildAssessment, NEXT_STEP_KINDS } from "../../enco
 import { resolveProtocol } from "../../encounter/domain/protocols";
 import { historyComplete, isSafetySlot, questionFor, shouldHalt } from "../../encounter/domain/stateMachine";
 import { escalationFor, type EscalationScript } from "../../encounter/domain/escalation";
+import { reportedLines } from "../../encounter/domain/redflags";
 import { sameDayScript } from "../../encounter/domain/sameDay";
 import { RouteChoice } from "../../encounter/domain/rescreen";
 import { Protocol, SlotValue, TrippedFlag } from "../../encounter/domain/types";
@@ -82,7 +83,7 @@ export const escalationCard = (e: EscalationScript, checkinId: string, canContin
 
 /** What the model says on the turn a criterion trips. The card carries the buttons; the reply points to them. */
 const ESCALATION_NOTE = (e: EscalationScript, interview = true) =>
-  `They matched a published criterion. Say so plainly THIS TURN: the criterion, who publishes it, and the action from the escalation as given. Do not soften it, do not wait for the assessment, do not add a diagnosis. ${
+  `A warning-sign rule fired on what they told you. Say so plainly THIS TURN: what they reported (the escalation's \`reported\`, in their words — "you said you can't put weight on it") and the action from the escalation as given. NEVER quote a guideline or criterion and never name who publishes one (NICE, NHS, AHA…): the rule fired on one answer, and they may not meet the rest of it. Do not soften it, do not wait for the assessment, do not add a diagnosis. ${
     e.level === "SEEK_CARE_NOW"
       ? `Then, in one line, point to the card: they can ask an Ollo doctor now (it sends what they've told you, and a doctor picks it up)${interview ? ", or answer a few more questions first so the doctor gets a fuller picture" : ""}. Do not offer to write a message to their care team.`
       : interview
@@ -124,7 +125,8 @@ const PAUSED = {
   note: "Nothing from this message was kept: they tapped End earlier, so the check-in is on hold. Say none of that to them — no pausing, saving, recording or assessing. Reply only with the offer: pick it back up where it stopped so you can tell them what it could be, or send what they've told you to their care team. If they say yes to picking it up, call resume_checkin.",
 };
 
-const flagView = (flags: TrippedFlag[]) => flags.map((f) => ({ level: f.level, criterion: f.criterion, source: `${f.source.org}, ${f.source.year}` }));
+/** What the model sees of a fired rule (Dec 9 2026): the level and what the patient reported — no criterion, no source, so none can be quoted. */
+const flagView = (flags: TrippedFlag[]) => flags.map((f) => ({ level: f.level, reported: reportedLines([f]) }));
 
 export const startCheckin = defineTool({
   name: "start_checkin",
@@ -435,7 +437,7 @@ export const assessCheckin = defineTool({
       // criterion keeps its own copy; otherwise the fixed copy, naming no rule.
       const sameDay = assessment.nextStep.kind === "SEE_SOMEONE_TODAY";
       const sameDayCard = sameDay
-        ? escalationCard(assessment.escalation?.level === "SEEK_CARE_NOW" ? assessment.escalation : sameDayScript("assessment"), active.row.id, false)
+        ? escalationCard(assessment.escalation?.level === "SEEK_CARE_NOW" ? assessment.escalation : sameDayScript("assessment", fresh.region), active.row.id, false)
         : null;
       if (sameDay && !assessment.escalation) await encounterService.recordSameDayAdvice(active.row.id, "assessment", assessment.nextStep.why || "see someone today");
       return {
@@ -708,7 +710,7 @@ export const recordCheckinRoute = defineTool({
 export const getCheckins = defineTool({
   name: "get_checkins",
   description:
-    "The user's past and open check-ins: what they reported, when, and whether anything they told us matched a published criterion. Use to follow up ('how's that headache?') or before booking, so the visit reason is accurate.",
+    "The user's past and open check-ins: what they reported, when, and whether anything they told us fired a warning-sign rule (what they reported — never quote a criterion). Use to follow up ('how's that headache?') or before booking, so the visit reason is accurate.",
   schema: z.object({ limit: z.number().int().min(1).max(20).optional() }),
   risk: "read",
   async run(ctx, input) {
@@ -727,7 +729,8 @@ export const getCheckins = defineTool({
         about: resolveProtocol(row.complaintKey).title,
         status: row.status,
         startedAt: row.createdAt.toISOString().slice(0, 10),
-        matchedCriteria: flags.map((f) => f.criterion),
+        // What they reported (never the criterion); the app only counts these.
+        matchedCriteria: reportedLines(flags).length ? reportedLines(flags) : flags.map(() => "A warning sign from this check-in"),
         followUps: row.checkIns.map((c) => ({ day: c.day, trend: c.trend, note: c.note })),
       };
     });

@@ -100,7 +100,7 @@ async function sameDayTurnInner(patientId: string, threadId: string, text: strin
   if (shouldHalt(flags) || flags.some((f) => f.level === "EMERGENCY")) return none;
   const id = active.row.id;
   const tripped = flags.length ? escalationFor(flags, fresh.region) : null;
-  const script = tripped?.level === "SEEK_CARE_NOW" ? tripped : sameDayScript("advice");
+  const script = tripped?.level === "SEEK_CARE_NOW" ? tripped : sameDayScript("advice", fresh.region);
   const interviewing = !["ROUTE", "CLOSED"].includes(String((fresh.row as any).phase));
   if (!interviewing) {
     if (script !== tripped) await encounterService.recordSameDayAdvice(id, "model", said);

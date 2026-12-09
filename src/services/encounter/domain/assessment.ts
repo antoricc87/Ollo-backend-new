@@ -1,6 +1,6 @@
 import { Region } from "../../agent/safety/policy";
 import { escalationFor, EscalationScript } from "./escalation";
-import { flagLines } from "./summary";
+import { reportedLines } from "./redflags";
 import { EncounterState, Protocol } from "./types";
 
 /**
@@ -62,7 +62,7 @@ export type Assessment = {
   possibilities: Possibility[];
   /** Published criteria for this complaint, in the words the user was asked them in. */
   warningSigns: string[];
-  /** Criteria the user already matched, with their source. Empty when none tripped. */
+  /** What the user reported that fired a warning-sign rule, in their terms ("You can't put weight on it"). No criterion, no source. Empty when none fired. */
   matched: string[];
   escalation: EscalationScript | null;
   nextStep: { kind: NextStepKind; why: string };
@@ -164,7 +164,8 @@ export const buildAssessment = (
   return {
     possibilities,
     warningSigns: warningSignsFor(protocol),
-    matched: flagLines(state),
+    // What they reported, never the criterion (Dec 9 2026): the handout keeps the rule.
+    matched: reportedLines(state.redFlags),
     escalation,
     nextStep,
     disclaimer: CHECKIN_DISCLAIMER,

@@ -18,7 +18,7 @@ const state = (text = "A headache every afternoon for the past week"): Encounter
 
 const flagged = (level: "EMERGENCY" | "SEEK_CARE_NOW"): EncounterState => ({
   ...state(),
-  redFlags: [{ ruleId: "test.rule", level, criterion: "A headache that came on like a thunderclap is a reason to call emergency services.", source: { org: "NHS", year: 2025 } } as TrippedFlag],
+  redFlags: [{ ruleId: "test.rule", level, criterion: "A headache that came on like a thunderclap is a reason to call emergency services.", source: { org: "NHS", year: 2025 }, matched: ["It came on suddenly"] } as TrippedFlag],
 });
 
 const twoGood = [
@@ -82,7 +82,8 @@ describe("buildAssessment — escalation is one-way", () => {
     const a = buildAssessment({ possibilities: twoGood, nextStep: { kind: "WATCH_AND_CHECK_BACK", why: "Keep an eye on it" } }, flagged("EMERGENCY"), headache);
     expect(a.nextStep.kind).toBe("EMERGENCY");
     expect(a.nextStep.why).toBe(a.escalation!.action);
-    expect(a.matched.length).toBe(1);
+    expect(a.matched).toEqual(["It came on suddenly"]);
+    expect(JSON.stringify([a.matched, a.escalation])).not.toMatch(/thunderclap|NHS/);
   });
 
   it("a same-day flag lands on SEE_SOMEONE_TODAY", () => {

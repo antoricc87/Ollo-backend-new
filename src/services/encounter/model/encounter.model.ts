@@ -7,6 +7,7 @@ import { regionFromTimeZone } from "../../agent/safety/policy";
 import { classify, DIAGNOSIS_DECLINE, PROMPT_VERSION as CLASSIFY_VERSION } from "../llm/classify";
 import { fillSlot, sanitize, PROMPT_VERSION as SLOTFILL_VERSION } from "../llm/slotFill";
 import { escalationFor, NEUTRAL_CLOSE } from "../domain/escalation";
+import { reportedLines, withMatches } from "../domain/redflags";
 import { ownDataBlocks } from "../domain/context";
 import { closeUnfollowed, closeVerdict, CheckinOutcome, followUpAck, followUpAsk, followUpFor, FollowUp, FOLLOW_UP_CHOICES, FOLLOW_UP_WINDOW_DAYS, CheckInRecord, nextFollowUpDay, nextAskDay } from "../domain/followUp";
 import type { CheckinRow, DoctorLink } from "../../signals/domain/view";
@@ -43,7 +44,7 @@ const toState = (row: any): EncounterState => ({
   complaintText: row.complaintText,
   slots: (row.slots ?? {}) as Record<string, SlotValue>,
   askedKeys: row.askedKeys ?? [],
-  redFlags: (row.redFlags ?? []) as TrippedFlag[],
+  redFlags: withMatches((row.redFlags ?? []) as TrippedFlag[], { slots: (row.slots ?? {}) as Record<string, SlotValue>, complaintKey: row.complaintKey }),
   turns: row.turns ?? 0,
 });
 
@@ -391,7 +392,9 @@ class EncounterService {
         severity,
         questionsLeft: required.filter((x) => !answered(x.key) && state.askedKeys.indexOf(x.key) < 0).length,
         topPossibility: typeof first?.condition === "string" ? first.condition : null,
-        warningSigns: state.redFlags.map((f) => f.criterion),
+        // What they reported, never the criterion (Dec 9 2026); the level picks the Signals tag.
+        warningSigns: reportedLines(state.redFlags).length ? reportedLines(state.redFlags) : state.redFlags.map(() => "A warning sign from your check-in"),
+        warningLevel: state.redFlags.some((f) => f.level === "EMERGENCY") ? "EMERGENCY" : state.redFlags.length ? "SEEK_CARE_NOW" : null,
         followUp: followed ? (() => { const fu = followUpFor(row.createdAt, checkIns, now); return { due: fu.due, trajectory: fu.trajectory }; })() : null,
         nextAskOn: askDay ? local(new Date(row.createdAt.getTime() + askDay * 86400000)) : null,
         doctor: doctors.get(row.id) ?? null,
@@ -496,7 +499,7 @@ class EncounterService {
       complaintText: row.complaintText,
       createdAt: row.createdAt.toISOString(),
       lines: built.text.split("\n").filter((l) => l.trim().length > 0),
-      redFlags: built.state.redFlags.map((f) => ({ key: f.ruleId, label: f.criterion, level: f.level })),
+      redFlags: built.state.redFlags.map((f) => ({ key: f.ruleId, label: f.criterion, level: f.level, matched: f.matched ?? [] })),
       assessment: a?.possibilities?.length
         ? {
             possibilities: a.possibilities.map((p) => ({ condition: p.condition, fits: p.fits ?? [], doesNotFit: p.doesNotFit ?? [], wouldChange: p.wouldChange ?? null })),

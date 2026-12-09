@@ -61,12 +61,12 @@ describe("trainingGateFor", () => {
     expect(trainingGateFor(enc("back_pain", mildBack, { redFlags: [flag] }), assessment, { trend: "WORSE", day: 5 }).level).toBe("hold");
   });
 
-  it("hold: a matched warning sign, whatever else was answered", () => {
-    const flag = { ruleId: "back.weakness", level: "SEEK_CARE_NOW" as const, criterion: "Back pain with new leg weakness", source: { org: "NICE", year: 2025 } };
+  it("hold: a matched warning sign, whatever else was answered — the reason is what they said, not the criterion", () => {
+    const flag = { ruleId: "back.weakness", level: "SEEK_CARE_NOW" as const, criterion: "Back pain with new leg weakness", source: { org: "NICE", year: 2025 }, matched: ["My leg feels weak"] };
     const g = trainingGateFor(enc("back_pain", mildBack, { redFlags: [flag] }), assessment);
     expect(g.level).toBe("hold");
     expect(g.pending).toBe(false);
-    expect(g.reasons).toEqual(["Back pain with new leg weakness"]);
+    expect(g.reasons).toEqual(["you said: your leg feels weak"]);
   });
 
   it("hold: exertion is the question for chest, breathing and dizziness — a clear check-in does not open training", () => {

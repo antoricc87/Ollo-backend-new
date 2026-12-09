@@ -32,7 +32,11 @@ import { detectorBy } from "./registry";
 
 /* --------------------------------- types --------------------------------- */
 
-export type Tag = { key: "source_data" | "source_reported" | "on_record" | "new_report" | "good_news" | "cant_tell" | "paused" | "in_progress" | "warning" | "followup_due" | "doctor_waiting" | "doctor_with" | "doctor_seen"; text: string };
+export type Tag = { key: "source_data" | "source_reported" | "on_record" | "new_report" | "good_news" | "cant_tell" | "paused" | "in_progress" | "warning" | "check_today" | "followup_due" | "doctor_waiting" | "doctor_with" | "doctor_seen"; text: string };
+
+/** Same-day reads as a warning, not danger (Dec 9 2026): its own amber tag; the red-outlined "Warning sign" is for emergencies. */
+const warningTag = (c: CheckinRow): Tag =>
+  c.warningLevel === "SEEK_CARE_NOW" ? { key: "check_today", text: "Check today" } : { key: "warning", text: "Warning sign" };
 
 export type ConcernLevel = "act" | "watch" | "low";
 export type Concern = { level: ConcernLevel; label: string; line: string | null } | null;
@@ -158,8 +162,10 @@ export type CheckinRow = {
   questionsLeft: number;
   /** First possibility of the latest stored assessment. */
   topPossibility: string | null;
-  /** Criteria matched, sticky. */
+  /** What they reported that fired a warning-sign rule, in their terms (never the criterion — Dec 9 2026). Sticky. */
   warningSigns: string[];
+  /** The highest level that fired: EMERGENCY keeps the warning tag, SEEK_CARE_NOW gets the calmer "Check today". Absent = treated as emergency. */
+  warningLevel?: "EMERGENCY" | "SEEK_CARE_NOW" | null;
   followUp: { due: boolean; trajectory: string | null } | null;
   /** Local YYYY-MM-DD of the next ask, when it is being followed. */
   nextAskOn: string | null;
@@ -534,13 +540,13 @@ const checkinTags = (c: CheckinRow): Tag[] => {
   const d = c.doctor;
   if (d && withDoctor(c)) {
     tags.push(d.status === "WAITING" ? { key: "doctor_waiting", text: "Sent to an Ollo doctor" } : d.status === "DONE" ? { key: "doctor_seen", text: `Seen by ${d.doctor}` } : { key: "doctor_with", text: `With ${d.doctor}` });
-    if (c.warningSigns.length) tags.push({ key: "warning", text: "Warning sign" });
+    if (c.warningSigns.length) tags.push(warningTag(c));
     tags.push({ key: "source_reported", text: "You reported" });
     return tags;
   }
   if (c.state === "paused") tags.push({ key: "paused", text: "Check-in paused" });
   else if (c.state === "active") tags.push({ key: "in_progress", text: "Check-in in progress" });
-  if (c.warningSigns.length) tags.push({ key: "warning", text: "Warning sign" });
+  if (c.warningSigns.length) tags.push(warningTag(c));
   if (c.followUp?.due && c.state !== "closed") tags.push({ key: "followup_due", text: "Follow-up due" });
   tags.push({ key: "source_reported", text: "You reported" });
   return tags;
@@ -618,7 +624,7 @@ export const checkinDetail = (c: CheckinRow, disclaimer: string): CheckinDetail 
   if (c.topPossibility || c.warningSigns.length || c.state === "assessed")
     first.push({
       key: "OLLIE",
-      text: [c.topPossibility ? `Most consistent with ${lowerFirst(c.topPossibility)}.` : null, c.warningSigns.length ? `Warning sign: ${c.warningSigns[0]}.` : "No warning signs."]
+      text: [c.topPossibility ? `Most consistent with ${lowerFirst(c.topPossibility)}.` : null, c.warningSigns.length ? `You told me: ${lowerFirst(c.warningSigns[0])}.` : "No warning signs."]
         .filter(Boolean)
         .join(" "),
     });

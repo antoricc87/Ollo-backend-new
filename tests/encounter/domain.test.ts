@@ -152,7 +152,9 @@ describe("summary", () => {
     const text = handout(walked(), chest, { firstName: "Antonio", age: 38 });
     expect(text).toContain("Tight feeling in the middle of my chest since yesterday morning");
     expect(text).toContain("Not a clinical assessment");
-    expect(text).toContain("CRITERIA THE PATIENT MATCHED");
+    // Clinician-facing: the rule, its full criterion and source, and the answers that fired it.
+    expect(text).toContain("RULES THAT FIRED");
+    expect(text).toMatch(/Rule that fired: cardiac\.radiating \(emergency\) — ".*heart attack.*" \(American Heart Association — warning signs, 2024\)\. Patient's matching answers: Short of breath\./);
   });
 
   it("names the check-in, never a condition, in the booking reason", () => {
