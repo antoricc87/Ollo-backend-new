@@ -13,7 +13,7 @@ const mockPrisma = {
 jest.mock("../../src/utility/prismaClient", () => ({ __esModule: true, default: mockPrisma }));
 
 const svc = require("../../src/services/notifications/notifications.service");
-const { decideMealCheck, mealCheckContent, mealCheckStartPayload, mealCheckEndPayload, slotDueAt } = require("../../src/services/notifications/mealCheck.content");
+const { decideMealCheck, mealCheckContent, mealCheckStartPayload, mealCheckEndPayload, pickUsuals, slotDueAt } = require("../../src/services/notifications/mealCheck.content");
 const mealCheck = require("../../src/services/notifications/mealCheck");
 
 describe("decideMealCheck", () => {
@@ -39,13 +39,29 @@ describe("decideMealCheck", () => {
 });
 
 describe("mealCheckContent", () => {
-  it("never names the dish on the lock screen", () => {
-    expect(mealCheckContent("BREAKFAST", { id: "fav1" })).toEqual({ title: "Breakfast?", body: "Your usual breakfast", data: { slot: "BREAKFAST", favoriteId: "fav1" } });
+  const skyr = { id: "fav1", name: "Skyr, walnuts, pear", kcal: 410 };
+  it("carries the usuals; the alert line stays generic; favoriteId = the first (older builds)", () => {
+    expect(mealCheckContent("BREAKFAST", [skyr])).toEqual({ title: "Breakfast?", body: "Your usual breakfast", data: { slot: "BREAKFAST", favoriteId: "fav1", usuals: [skyr] } });
   });
 
   it("without a saved usual it only asks what they had", () => {
-    expect(mealCheckContent("DINNER", null)).toEqual({ title: "Dinner?", body: "Tell Ollie what you had", data: { slot: "DINNER", favoriteId: null } });
+    expect(mealCheckContent("DINNER", [])).toEqual({ title: "Dinner?", body: "Tell Ollie what you had", data: { slot: "DINNER", favoriteId: null, usuals: [] } });
   });
+});
+
+describe("pickUsuals", () => {
+  const fav = (id: string, over: object = {}) => ({ id, description: ` ${id} `, slot: null, mealType: "LUNCH", useCount: 0, lastUsedAt: null, kcal: 500.4, ...over });
+  it("the marked usual first, then that meal's saved meals by use, two at most", () => {
+    const out = pickUsuals("LUNCH", [fav("a", { useCount: 9 }), fav("b", { useCount: 2, slot: "LUNCH", mealType: "DINNER" }), fav("c", { useCount: 4 }), fav("d", { mealType: "BREAKFAST", useCount: 50 })]);
+    expect(out).toEqual([
+      { id: "b", name: "b", kcal: 500 },
+      { id: "a", name: "a", kcal: 500 },
+    ]);
+  });
+  it("a saved lunch that was never marked still shows (his Dec 9 card had none)", () => {
+    expect(pickUsuals("LUNCH", [fav("bowl", { kcal: null })])).toEqual([{ id: "bowl", name: "bowl", kcal: null }]);
+  });
+  it("other meals' saved meals don't", () => expect(pickUsuals("DINNER", [fav("a")])).toEqual([]));
 });
 
 describe("mealCheckStartPayload", () => {
@@ -69,6 +85,12 @@ describe("mealCheckStartPayload", () => {
 
   it("ends a card at once", () => {
     expect(mealCheckEndPayload("stale", 50).aps).toEqual({ timestamp: 50, event: "end", "content-state": { phase: "done", detail: "No answer" }, "dismissal-date": 50 });
+  });
+
+  it("names the usuals for the card, kcal left out when unknown", () => {
+    const usuals = [{ id: "f1", name: "Skyr", kcal: 410 }, { id: "f2", name: "Eggs on toast", kcal: null }];
+    const p = mealCheckStartPayload({ title: "Breakfast?", body: "Your usual breakfast", data: { slot: "BREAKFAST", favoriteId: "f1", usuals } }, 1);
+    expect(p.aps.attributes).toEqual({ source: "meal check", meal: "BREAKFAST", favoriteId: "f1", usuals: [{ id: "f1", name: "Skyr", kcal: 410 }, { id: "f2", name: "Eggs on toast" }] });
   });
 
   it("leaves favoriteId out when there is no usual (the Swift field is optional)", () => {

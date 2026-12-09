@@ -7,7 +7,12 @@ import type { ApnsPayload } from "./apns/client";
  * card asks "Breakfast?" with two answers visible at once — "Yes, the usual"
  * (logs the saved usual meal, no model call) and "Something else" (records
  * what they ate by voice). No "Skipped": ignoring it is the answer. On by
- * default. The lock screen never names the dish: "Your usual breakfast".
+ * default.
+ *
+ * Dec 9 2026, his card mockup ("01 Two usuals from favorites / 02 One
+ * usual"): the card NAMES the saved meals — up to two rows, each with its
+ * kcal and a "+" that logs that one — beside "Something else". This replaces
+ * the Nov 28 "never name the dish" rule. The alert line stays generic.
  *
  * It is a Live Activity, not a notification: a notification's buttons need a
  * long press, and iOS refuses the microphone from a notification button in
@@ -60,15 +65,37 @@ export const decideMealCheck = (input: { localHour: number; enabled: boolean; qu
   return { due: true, slot };
 };
 
-export type MealCheckData = { slot?: MealSlot; favoriteId?: string | null };
+/** A saved meal offered on the card: its "+" logs it (POST nutrition/favorites/:id/log). */
+export type CardUsual = { id: string; name: string; kcal: number | null };
 
-/** Title and line on the card. With a saved usual, it offers it; without one, the card has only "Something else". */
-export const mealCheckContent = (slot: MealSlot, usual: { id: string } | null) => {
+/** How many saved meals the card offers (his mockup: two rows at most). */
+export const MEAL_CHECK_MAX_USUALS = 2;
+
+/** `favoriteId` = the first usual, for app builds from before the Dec 9 card (they read only that). */
+export type MealCheckData = { slot?: MealSlot; favoriteId?: string | null; usuals?: CardUsual[] };
+
+/**
+ * Which saved meals the card offers for this meal: the one marked "my usual
+ * <meal>" first, then the others saved as that meal, most logged first. Two
+ * at most; none → the card has only "Something else".
+ */
+export const pickUsuals = (
+  slot: MealSlot,
+  saved: { id: string; description: string; slot: string | null; mealType: string; useCount: number; lastUsedAt: Date | null; kcal: number | null }[]
+): CardUsual[] =>
+  saved
+    .filter((f) => f.slot === slot || f.mealType === slot)
+    .sort((a, b) => Number(b.slot === slot) - Number(a.slot === slot) || b.useCount - a.useCount || (b.lastUsedAt?.getTime() ?? 0) - (a.lastUsedAt?.getTime() ?? 0))
+    .slice(0, MEAL_CHECK_MAX_USUALS)
+    .map((f) => ({ id: f.id, name: f.description.trim(), kcal: f.kcal === null ? null : Math.round(f.kcal) }));
+
+/** Title and line on the card. The line is the alert's (and older builds' card line); the new card shows the usuals instead. */
+export const mealCheckContent = (slot: MealSlot, usuals: CardUsual[]) => {
   const word = WORD[slot];
   return {
     title: `${word[0].toUpperCase()}${word.slice(1)}?`,
-    body: usual ? `Your usual ${word}` : "Tell Ollie what you had",
-    data: { slot, favoriteId: usual?.id ?? null } as MealCheckData,
+    body: usuals.length ? `Your usual ${word}` : "Tell Ollie what you had",
+    data: { slot, favoriteId: usuals[0]?.id ?? null, usuals } as MealCheckData,
   };
 };
 
@@ -87,6 +114,8 @@ export const mealCheckStartPayload = (n: { id?: string; title: string; body: str
       source: "meal check",
       ...(n.data.slot ? { meal: n.data.slot } : {}),
       ...(n.data.favoriteId ? { favoriteId: n.data.favoriteId } : {}),
+      // Swift: [CardUsual]? — kcal left out when unknown (optional field).
+      ...(n.data.usuals?.length ? { usuals: n.data.usuals.map((u) => ({ id: u.id, name: u.name, ...(u.kcal !== null ? { kcal: u.kcal } : {}) })) } : {}),
       // The phone sends the card's own update token back under this id, so the server can close it.
       ...(n.id ? { checkId: n.id } : {}),
     },

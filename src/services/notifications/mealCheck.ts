@@ -5,7 +5,7 @@ import { getPreference } from "../agent/proactive/proactive.service";
 import { inQuietHours } from "./gate";
 import { endLiveActivityCard, sendNow } from "./notifications.service";
 import { guessEnv } from "./devices.store";
-import { MEAL_CHECK_ACTIVE_DAYS, MEAL_CHECK_ACTIVITY, MEAL_CHECK_KIND, MEAL_CHECK_STALE_SECONDS, decideMealCheck, mealCheckContent, mealCheckEndPayload, slotDueAt, type CardCloseReason, type MealCheckDecision } from "./mealCheck.content";
+import { MEAL_CHECK_ACTIVE_DAYS, MEAL_CHECK_ACTIVITY, MEAL_CHECK_KIND, MEAL_CHECK_STALE_SECONDS, decideMealCheck, mealCheckContent, mealCheckEndPayload, pickUsuals, slotDueAt, type CardCloseReason, type CardUsual, type MealCheckDecision, type MealSlot } from "./mealCheck.content";
 
 /**
  * The meal-check runner, called by the hourly agent tick (Nov 28 2026). See
@@ -16,8 +16,17 @@ import { MEAL_CHECK_ACTIVE_DAYS, MEAL_CHECK_ACTIVITY, MEAL_CHECK_KIND, MEAL_CHEC
 
 export type MealCheckOutcome = { patientId: string; decision: MealCheckDecision; sent?: number; status?: string };
 
-/** "My usual breakfast": the saved meal holding that slot. */
-const usualFor = (userId: string, slot: string) => prisma.favMeal.findFirst({ where: { userId, slot: slot as any }, select: { id: true } });
+/** The saved meals the card offers for this meal (see pickUsuals). kcal = the ingredients' sum, what a log writes. */
+async function usualsFor(userId: string, slot: MealSlot): Promise<CardUsual[]> {
+  const saved = await prisma.favMeal.findMany({
+    where: { userId, OR: [{ slot: slot as any }, { mealType: slot as any }], ingredients: { some: {} } },
+    select: { id: true, description: true, slot: true, mealType: true, useCount: true, lastUsedAt: true, calories: true, ingredients: { select: { calories: true } } },
+  });
+  return pickUsuals(
+    slot,
+    saved.map((f) => ({ ...f, slot: f.slot as string | null, mealType: f.mealType as string, kcal: f.ingredients.length ? f.ingredients.reduce((a, i) => a + (i.calories ?? 0), 0) : f.calories }))
+  );
+}
 
 /** Meal types with at least one entry on the person's local day. DailyFood.date starts with the local day. */
 async function loggedSlotsToday(userId: string, tz: string, now: Date): Promise<string[]> {
@@ -40,7 +49,7 @@ export async function runMealCheckFor(patient: { id: string; timeZone: string | 
   if (!decision.due) return { patientId: patient.id, decision };
   // One card at a time: an unanswered earlier card leaves when the next meal's comes.
   await closeCards({ userId: patient.id }, "next_meal");
-  const content = mealCheckContent(decision.slot, await usualFor(patient.id, decision.slot));
+  const content = mealCheckContent(decision.slot, await usualsFor(patient.id, decision.slot));
   const r = await sendNow({
     userId: patient.id,
     kind: MEAL_CHECK_KIND,
