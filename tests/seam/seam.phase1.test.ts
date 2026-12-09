@@ -14,7 +14,7 @@ jest.mock("../../src/utility/prismaClient", () => ({ __esModule: true, default: 
 jest.mock("../../src/services/notifications/notifications.service", () => ({ sendNow: jest.fn() }));
 
 import { createHmac } from "crypto";
-const { ConsultService, ConsultError, requestConsultForEncounter, displayName, toSeamConsult } = require("../../src/services/seam/phase1/consult.model");
+const { ConsultService, ConsultError, requestConsultForEncounter, displayName, toSeamConsult, PatientConsultService } = require("../../src/services/seam/phase1/consult.model");
 const { signPayload, backoffMs, feed } = require("../../src/services/seam/events/seamEvents");
 const { isLicensedFor, isGrantActive } = require("../../src/services/seam/grants");
 const { sendNow } = require("../../src/services/notifications/notifications.service");
@@ -272,5 +272,21 @@ describe("events outbox", () => {
     expect(await feed(7, 100)).toEqual({ events: [{ id: "x", seq: 8, type: "consult.claimed", occurredAt: "2026-12-07T10:00:00.000Z", data: { consultId: "c" } }], lastSeq: 8 });
     mockPrisma.seamEvent.findMany.mockResolvedValueOnce([]);
     expect(await feed(8, 100)).toEqual({ events: [], lastSeq: 8 });
+  });
+});
+
+describe("patient list: the live call (Dec 9 2026)", () => {
+  const row = (calls: any[]) => ({ id: "c-1", encounterId: null, urgency: "URGENT", status: "IN_VISIT", claimedBy: { firstName: "Giulia", lastName: "Rossi" }, record: null, calls, createdAt: new Date(), updatedAt: new Date() });
+  it("carries a ringing or active call; a call ringing past 2 minutes (about to be missed) is not offered", async () => {
+    mockPrisma.consultRequest.findMany.mockResolvedValueOnce([
+      row([{ id: "k1", state: "RINGING", createdAt: new Date(Date.now() - 30_000), transcribed: true }]),
+      row([{ id: "k2", state: "RINGING", createdAt: new Date(Date.now() - 125_000), transcribed: false }]),
+      row([]),
+    ]);
+    const [a, b, c] = await PatientConsultService.list("p-1");
+    expect(a.liveCall).toMatchObject({ id: "k1", state: "RINGING", transcribed: true });
+    expect(b.liveCall).toBeNull();
+    expect(c.liveCall).toBeNull();
+    expect(mockPrisma.consultRequest.findMany.mock.calls[0][0].where).toEqual({ patientId: "p-1" });
   });
 });

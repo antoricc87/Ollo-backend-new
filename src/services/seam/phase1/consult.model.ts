@@ -6,7 +6,7 @@
  * PATIENT ROUTES). Events carry ids and enums only; pushes carry no PHI (the
  * claim push names the doctor — their name only, user ruling Dec 9 2026).
  */
-import type { Clinician, ConsultRequest, ConsultStatus, Patient } from "@prisma/client";
+import type { CallState, Clinician, ConsultRequest, ConsultStatus, Patient, Prisma } from "@prisma/client";
 import prisma from "../../../utility/prismaClient";
 import { calculateAgeFromDob } from "../../../utils/calculateAgefromDob";
 import { sendNow } from "../../notifications/notifications.service";
@@ -273,7 +273,10 @@ export const requestConsultForEncounter = async (encounterId: string): Promise<C
 
 /* -------------------------------- patient side ------------------------------- */
 
-const patientView = (c: ConsultRequest & { claimedBy: { firstName: string; lastName: string } | null; record?: { id: string } | null }) => ({
+type LiveCallRow = { id: string; state: "RINGING" | "ACTIVE" | "ENDED"; createdAt: Date; transcribed: boolean };
+const RING_FRESH_MS = 2 * 60_000; // = RING_TIMEOUT_MS (consultCall.model): older and still ringing is about to be marked missed
+
+const patientView = (c: ConsultRequest & { claimedBy: { firstName: string; lastName: string } | null; record?: { id: string } | null; calls?: LiveCallRow[] }) => ({
   id: c.id,
   encounterId: c.encounterId,
   urgency: c.urgency,
@@ -281,11 +284,24 @@ const patientView = (c: ConsultRequest & { claimedBy: { firstName: string; lastN
   clinicianName: c.claimedBy ? `${c.claimedBy.firstName} ${c.claimedBy.lastName}`.trim() : null,
   /** The doctor shared the finished visit (summary, note, referrals). */
   hasRecord: !!c.record,
+  /**
+   * The doctor's call that is ringing or under way (Dec 9 2026) — so the app's
+   * incoming-call sheet can find it without reading the thread (reading marks
+   * the doctor's messages read). null when none.
+   */
+  liveCall: (() => {
+    const k = (c.calls ?? []).find((x) => x.state === "ACTIVE" || (x.state === "RINGING" && Date.now() - x.createdAt.getTime() < RING_FRESH_MS));
+    return k ? { id: k.id, state: k.state, createdAt: k.createdAt.toISOString(), transcribed: k.transcribed } : null;
+  })(),
   createdAt: c.createdAt,
   updatedAt: c.updatedAt,
 });
 
-const claimerName = { claimedBy: { select: { firstName: true, lastName: true } }, record: { select: { id: true } } } as const;
+const claimerName = {
+  claimedBy: { select: { firstName: true, lastName: true } },
+  record: { select: { id: true } },
+  calls: { where: { state: { in: ["RINGING", "ACTIVE"] as CallState[] } }, orderBy: { createdAt: "desc" as const }, take: 1, select: { id: true, state: true, createdAt: true, transcribed: true } },
+} satisfies Prisma.ConsultRequestInclude;
 
 export class PatientConsultService {
   static async list(patientId: string) {
