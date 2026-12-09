@@ -16,6 +16,7 @@ import { emitSeamEvent, kickSeamWebhookSender } from "../events/seamEvents";
 import { ConsultError } from "./consult.model";
 import { emitConsultMessage, emitConsultRead } from "../../realtime/consultRealtime";
 import { ConsultCallService, type CallWire } from "./consultCall.model";
+import { doctorStarted } from "./consultNote";
 
 export const MAX_MESSAGE_CHARS = 4000;
 
@@ -31,7 +32,8 @@ export const cleanContent = (raw: unknown): string | null => {
 
 export type ThreadMessage = { id: string; from: MessageSenderType; content: string; createdAt: string; readAt: string | null };
 /** `calls`: the consult's video calls (the live one, if any, is RINGING / ACTIVE). */
-export type Thread = { consultId: string; status: ConsultStatus; open: boolean; clinicianName: string | null; messages: ThreadMessage[]; calls: CallWire[] };
+/** `doctorStarted`: the doctor wrote or called (Ollo's SYSTEM note never counts). `from: "SYSTEM"` = Ollo's own line. */
+export type Thread = { consultId: string; status: ConsultStatus; open: boolean; clinicianName: string | null; doctorStarted: boolean; messages: ThreadMessage[]; calls: CallWire[] };
 
 const toWire = (m: ConsultMessage): ThreadMessage => ({
   id: m.id,
@@ -58,6 +60,7 @@ const readThread = async (c: ThreadRow, viewer: MessageSenderType): Promise<Thre
     status: c.status,
     open: isThreadOpen(c.status),
     clinicianName: c.claimedBy ? `${c.claimedBy.firstName} ${c.claimedBy.lastName}`.trim() : null,
+    doctorStarted: doctorStarted(rows, calls),
     messages: rows.map(toWire),
     calls,
   };

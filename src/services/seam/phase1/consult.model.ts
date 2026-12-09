@@ -3,7 +3,8 @@
  * ConsultRequest; Ollo-Clinician-Service routes it to its doctors, one claims
  * it (atomically) and opens a visit. Contract:
  * Ollo-Clinician-Service/docs/phase1-seam-contract.md (routes #7–#10, CREATION,
- * PATIENT ROUTES). Events carry ids and enums only; pushes carry no PHI.
+ * PATIENT ROUTES). Events carry ids and enums only; pushes carry no PHI (the
+ * claim push names the doctor — their name only, user ruling Dec 9 2026).
  */
 import type { Clinician, ConsultRequest, ConsultStatus, Patient } from "@prisma/client";
 import prisma from "../../../utility/prismaClient";
@@ -13,7 +14,8 @@ import { resolveProtocol } from "../../encounter/domain/protocols";
 import { bookingReason } from "../../encounter/domain/summary";
 import { emitSeamEvent, kickSeamWebhookSender } from "../events/seamEvents";
 import { activeGrant, isGrantActive, isLicensedFor } from "../grants";
-import { emitConsultStatus } from "../../realtime/consultRealtime";
+import { emitConsultMessage, emitConsultStatus } from "../../realtime/consultRealtime";
+import { doctorShort, postClaimNote } from "./consultNote";
 
 export const OPEN_STATUSES: ConsultStatus[] = ["WAITING", "CLAIMED", "IN_VISIT"];
 export const CONSULT_GRANT_DAYS = 30;
@@ -131,7 +133,7 @@ export class ConsultService {
     if (!c) throw new ConsultError(404, "Consult not found");
     if (!isLicensedFor(caller.licensedStates, c.patient.state)) throw new ConsultError(403, "Not licensed in the patient's state");
     const now = new Date();
-    await prisma.$transaction(async (tx) => {
+    const note = await prisma.$transaction(async (tx) => {
       const u = await tx.consultRequest.updateMany({ where: { id, status: "WAITING" }, data: { status: "CLAIMED", claimedById: caller.id, claimedAt: now } });
       if (!u.count) throw new ConsultError(409, "Already claimed");
       const grant = await tx.careTeamMember.findUnique({ where: { patientId_clinicianId: { patientId: c.patientId, clinicianId: caller.id } } });
@@ -144,10 +146,15 @@ export class ConsultService {
         });
       }
       await emitSeamEvent("consult.claimed", { consultId: id, clinicianExternalId: caller.externalId }, tx);
+      // Ollo's note in the thread, so the chat the patient lands in isn't empty (consultNote.ts).
+      return postClaimNote(tx, id, caller.id, c.urgency);
     });
     kickSeamWebhookSender();
     emitConsultStatus(id, "CLAIMED");
-    await push({ userId: c.patientId, kind: "consult_claimed", title: "A doctor has picked up your check-in", body: "Open Ollo to talk with them.", route: `consults/${id}`, dedupeKey: `consult:${id}:claimed` });
+    if (note) emitConsultMessage(id, { id: note.id, from: note.senderType, content: note.content, createdAt: note.createdAt.toISOString(), readAt: null });
+    // The doctor's name is the one exception to "no names in pushes" (user, Dec 9 2026): their name only, nothing about symptoms.
+    const doctor = await prisma.clinician.findUnique({ where: { id: caller.id }, select: { firstName: true, lastName: true } }).catch(() => null);
+    await push({ userId: c.patientId, kind: "consult_claimed", title: `${doctorShort(doctor)} is reviewing your check-in`, body: "Open Ollo to talk with them.", route: `consults/${id}`, dedupeKey: `consult:${id}:claimed` });
     return this.loadWire(id);
   }
 

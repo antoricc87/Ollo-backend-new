@@ -87,3 +87,20 @@ describe("patient side", () => {
     expect(JSON.stringify(ev)).not.toContain("worse");
   });
 });
+
+describe("Ollo's claim note in the thread (Dec 9 2026)", () => {
+  it("shows as from SYSTEM, is never marked read, and doesn't make the doctor 'started'", async () => {
+    mockPrisma.consultRequest.findFirst.mockResolvedValueOnce(row("CLAIMED"));
+    mockPrisma.consultMessage.findMany.mockResolvedValueOnce([msg({ id: "m-sys", senderType: "SYSTEM", senderId: "c-1", content: "Dr. Rossi has your check-in." })]);
+    const t = await ConsultThreadService.patientThread("p-1", "c-1");
+    expect(t.messages[0]).toMatchObject({ id: "m-sys", from: "SYSTEM" });
+    expect(t.doctorStarted).toBe(false);
+    // The patient reading marks only the doctor's messages.
+    expect(mockPrisma.consultMessage.updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ senderType: "CLINICIAN" }) }));
+  });
+  it("the doctor's first message makes it started", async () => {
+    mockPrisma.consultRequest.findFirst.mockResolvedValueOnce(row("CLAIMED"));
+    mockPrisma.consultMessage.findMany.mockResolvedValueOnce([msg({ id: "m-sys", senderType: "SYSTEM" }), msg()]);
+    expect((await ConsultThreadService.patientThread("p-1", "c-1")).doctorStarted).toBe(true);
+  });
+});

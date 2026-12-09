@@ -971,6 +971,8 @@ model Message {
 enum MessageSenderType {
   CLINICIAN
   PATIENT
+  /// Ollo itself (consult claim note, Dec 9 2026) — ConsultMessage only; never the doctor.
+  SYSTEM
 }
 
 model PromoCode {

@@ -5,6 +5,8 @@ const mockPrisma: any = {
   encounterEvent: { findFirst: jest.fn() },
   patient: { findUnique: jest.fn() },
   seamEvent: { create: jest.fn(), findMany: jest.fn() },
+  consultMessage: { findFirst: jest.fn(), create: jest.fn() },
+  clinician: { findUnique: jest.fn() },
   $executeRaw: jest.fn(),
 };
 mockPrisma.$transaction = jest.fn((fn: any) => fn(mockPrisma));
@@ -28,6 +30,9 @@ const wireRow = (over: any = {}) => ({
 beforeEach(() => {
   jest.clearAllMocks();
   mockPrisma.$transaction.mockImplementation((fn: any) => fn(mockPrisma));
+  mockPrisma.clinician.findUnique.mockResolvedValue({ firstName: "Giulia", lastName: "Rossi" });
+  mockPrisma.consultMessage.findFirst.mockResolvedValue(null);
+  mockPrisma.consultMessage.create.mockImplementation(async ({ data }: any) => ({ id: "m-sys", readAt: null, createdAt: new Date("2026-12-09T12:00:00Z"), ...data }));
 });
 
 describe("grants and licence", () => {
@@ -90,7 +95,55 @@ describe("claim (#9)", () => {
     expect(days).toBeGreaterThan(29.9);
     expect(days).toBeLessThan(30.1);
     expect(mockPrisma.seamEvent.create).toHaveBeenCalledWith({ data: { type: "consult.claimed", data: { consultId: "c-1", clinicianExternalId: "ext-1" } } });
-    expect(sendNow).toHaveBeenCalledWith(expect.objectContaining({ userId: "p-1", kind: "consult_claimed", title: "A doctor has picked up your check-in", route: "consults/c-1" }));
+    // The doctor's name is the one name a push may carry (Dec 9 2026).
+    expect(sendNow).toHaveBeenCalledWith(expect.objectContaining({ userId: "p-1", kind: "consult_claimed", title: "Dr. Rossi is reviewing your check-in", route: "consults/c-1" }));
+  });
+
+  it("posts Ollo's note in the thread on claim — SYSTEM sender, the doctor's name, no time promised", async () => {
+    mockPrisma.consultRequest.findUnique.mockResolvedValueOnce({ id: "c-1", patientId: "p-1", urgency: "ROUTINE", patient: { state: "NY" } });
+    mockPrisma.consultRequest.updateMany.mockResolvedValueOnce({ count: 1 });
+    mockPrisma.careTeamMember.findUnique.mockResolvedValueOnce({ revokedAt: null, expiresAt: null });
+    mockPrisma.consultRequest.findUniqueOrThrow.mockResolvedValueOnce(wireRow());
+    await ConsultService.claim(caller, "c-1");
+    expect(mockPrisma.consultMessage.create).toHaveBeenCalledTimes(1);
+    const { data } = mockPrisma.consultMessage.create.mock.calls[0][0];
+    expect(data).toMatchObject({ consultId: "c-1", senderType: "SYSTEM" });
+    expect(data.senderId).not.toBe("cl-1");
+    expect(data.content).toBe(
+      "Dr. Rossi has your check-in. They're reading everything you told Ollie and will write to you here shortly. You don't need to do anything for now. If something has changed, you can add it below."
+    );
+    expect(data.content).not.toMatch(/urgent care|911|minute/);
+  });
+
+  it("an URGENT consult's note adds the urgent-care / emergency line on its own line", async () => {
+    mockPrisma.consultRequest.findUnique.mockResolvedValueOnce({ id: "c-1", patientId: "p-1", urgency: "URGENT", patient: { state: "NY" } });
+    mockPrisma.consultRequest.updateMany.mockResolvedValueOnce({ count: 1 });
+    mockPrisma.careTeamMember.findUnique.mockResolvedValueOnce({ revokedAt: null, expiresAt: null });
+    mockPrisma.consultRequest.findUniqueOrThrow.mockResolvedValueOnce(wireRow());
+    await ConsultService.claim(caller, "c-1");
+    const { data } = mockPrisma.consultMessage.create.mock.calls[0][0];
+    expect(data.content.split("\n")).toEqual([expect.stringMatching(/^Dr\. Rossi has your check-in\./), "If you feel worse while you wait, use urgent care, or call 911 in an emergency."]);
+  });
+
+  it("is posted once: a retried claim (409) writes nothing, and a consult that already has the note gets no second", async () => {
+    mockPrisma.consultRequest.findUnique.mockResolvedValueOnce({ id: "c-1", patientId: "p-1", urgency: "ROUTINE", patient: { state: "NY" } });
+    mockPrisma.consultRequest.updateMany.mockResolvedValueOnce({ count: 0 });
+    await expect(ConsultService.claim(caller, "c-1")).rejects.toMatchObject({ status: 409 });
+    expect(mockPrisma.consultMessage.create).not.toHaveBeenCalled();
+
+    const { postClaimNote } = require("../../src/services/seam/phase1/consultNote");
+    mockPrisma.consultMessage.findFirst.mockResolvedValueOnce({ id: "m-sys" });
+    expect(await postClaimNote(mockPrisma, "c-1", "cl-1", "URGENT")).toBeNull();
+    expect(mockPrisma.consultMessage.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { consultId: "c-1", senderType: "SYSTEM" } }));
+    expect(mockPrisma.consultMessage.create).not.toHaveBeenCalled();
+  });
+
+  it("the note never counts as the doctor's first reply; a doctor message or a call does", () => {
+    const { doctorStarted } = require("../../src/services/seam/phase1/consultNote");
+    expect(doctorStarted([{ from: "SYSTEM" }, { from: "PATIENT" }], [])).toBe(false);
+    expect(doctorStarted([{ senderType: "SYSTEM" }])).toBe(false);
+    expect(doctorStarted([{ from: "SYSTEM" }, { from: "CLINICIAN" }])).toBe(true);
+    expect(doctorStarted([{ from: "SYSTEM" }], [{ id: "call-1" }])).toBe(true);
   });
 
   it("keeps an existing active grant untouched", async () => {
