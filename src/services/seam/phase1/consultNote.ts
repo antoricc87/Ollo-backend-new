@@ -43,9 +43,10 @@ export const postClaimNote = async (
   clinicianId: string,
   urgency: ConsultUrgency
 ): Promise<ConsultMessage | null> => {
-  const existing = await tx.consultMessage.findFirst({ where: { consultId, senderType: "SYSTEM" }, select: { id: true } });
+  // Call lines are SYSTEM too (they carry a callId); the claim note is the one without.
+  const existing = await tx.consultMessage.findFirst({ where: { consultId, senderType: "SYSTEM", callId: null }, select: { id: true } });
   if (existing) return null;
   const doc = await tx.clinician.findUnique({ where: { id: clinicianId }, select: { firstName: true, lastName: true } });
   // senderId = the consult (the sender is Ollo, not a person).
-  return tx.consultMessage.create({ data: { consultId, senderType: "SYSTEM", senderId: consultId, content: claimNoteText(doctorShort(doc), urgency) } });
+  return tx.consultMessage.create({ data: { consultId, senderType: "SYSTEM", senderId: consultId, systemKind: "claim", content: claimNoteText(doctorShort(doc), urgency) } });
 };

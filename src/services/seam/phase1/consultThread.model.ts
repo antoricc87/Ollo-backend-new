@@ -30,7 +30,8 @@ export const cleanContent = (raw: unknown): string | null => {
   return t && t.length <= MAX_MESSAGE_CHARS ? t : null;
 };
 
-export type ThreadMessage = { id: string; from: MessageSenderType; content: string; createdAt: string; readAt: string | null };
+/** `kind` / `callId`: a SYSTEM line about a call (call_started · call_ended · call_missed); null for everything else. */
+export type ThreadMessage = { id: string; from: MessageSenderType; content: string; createdAt: string; readAt: string | null; kind: string | null; callId: string | null };
 /** `calls`: the consult's video calls (the live one, if any, is RINGING / ACTIVE). */
 /** `doctorStarted`: the doctor wrote or called (Ollo's SYSTEM note never counts). `from: "SYSTEM"` = Ollo's own line. */
 export type Thread = { consultId: string; status: ConsultStatus; open: boolean; clinicianName: string | null; doctorStarted: boolean; messages: ThreadMessage[]; calls: CallWire[] };
@@ -41,6 +42,8 @@ const toWire = (m: ConsultMessage): ThreadMessage => ({
   content: m.content,
   createdAt: m.createdAt.toISOString(),
   readAt: m.readAt ? m.readAt.toISOString() : null,
+  kind: m.systemKind ?? null,
+  callId: m.callId ?? null,
 });
 
 const threadSelect = { id: true, patientId: true, status: true, claimedById: true, claimedBy: { select: { firstName: true, lastName: true } } } as const;

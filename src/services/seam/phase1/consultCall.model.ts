@@ -10,20 +10,26 @@
  * signals carry ids and states only.
  */
 import type { CallState, ConsultCall } from "@prisma/client";
+import moment from "moment-timezone";
 import prisma from "../../../utility/prismaClient";
 import { sendNow } from "../../notifications/notifications.service";
 import { createRoom as dailyRoom, deleteRoom, deleteTranscript, meetingRoles, meetingToken as dailyToken, roomTranscripts, transcriptionOn, transcriptVtt, VideoNotConfigured } from "../../video/daily";
 import { parseVtt, renderLines } from "../../video/vtt";
-import { emitConsultCall } from "../../realtime/consultRealtime";
+import { emitConsultCall, emitConsultMessage } from "../../realtime/consultRealtime";
+import { emitSeamEvent, kickSeamWebhookSender } from "../events/seamEvents";
 import { ConsultError } from "./consult.model";
 import { isThreadOpen } from "./consultThread.model";
+import { doctorShort } from "./consultNote";
 
 /** A room lives at most this long; the call ends with it. */
 export const CALL_MAX_MINUTES = 120;
+/** A RINGING call nobody joins within this becomes missed (Dec 9 2026) — server-side: the sweep, a per-call timer, and every read. */
+export const RING_TIMEOUT_MS = 2 * 60_000;
 const LIVE: CallState[] = ["RINGING", "ACTIVE"];
 
-/** `transcribed`: the call runs with transcription on (test mode) — both call screens say so. */
-export type CallWire = { id: string; state: CallState; createdAt: string; answeredAt: string | null; endedAt: string | null; transcribed: boolean };
+export type CallEndReason = "missed" | "ended" | "expired";
+/** `transcribed`: the call runs with transcription on (test mode) — both call screens say so. `endReason`: why an ENDED call ended. */
+export type CallWire = { id: string; state: CallState; createdAt: string; answeredAt: string | null; endedAt: string | null; transcribed: boolean; endReason: CallEndReason | null };
 
 /**
  * #17 — a call's transcript for the claimer. live = call still running ·
@@ -43,7 +49,92 @@ export const toCallWire = (c: ConsultCall): CallWire => ({
   answeredAt: c.answeredAt ? c.answeredAt.toISOString() : null,
   endedAt: c.endedAt ? c.endedAt.toISOString() : null,
   transcribed: c.transcribed,
+  endReason: (c.endReason as CallEndReason | null) ?? null,
 });
+
+/* ------------------------- call lines in the thread ------------------------- */
+
+/** "Dr. Rossi started a video call · 14:05" — the time in the patient's zone. */
+export const startedNote = (doctor: string, at: Date, tz: string | null | undefined) =>
+  `${doctor} started a video call · ${moment(at).tz(tz || "America/New_York").format("HH:mm")}`;
+/** "Video call · 12 min" — an answered call that ended. */
+export const endedNote = (answeredAt: Date, endedAt: Date) => `Video call · ${Math.max(1, Math.round((endedAt.getTime() - answeredAt.getTime()) / 60_000))} min`;
+export const missedNote = (doctor: string) => `You missed a call from ${doctor}. They can call again, or you can write to them here.`;
+
+type NoteKind = "call_started" | "call_ended" | "call_missed";
+const isUnique = (e: unknown) => (e as { code?: string })?.code === "P2002";
+
+/**
+ * One Ollo SYSTEM line about a call. At most one of each kind per call (the
+ * unique (callId, systemKind) makes a second write a no-op). Live to the
+ * patient over the socket; `consult.message` (ids only) refreshes the
+ * doctor's screen through the clinician service.
+ */
+export const postCallNote = async (consultId: string, callId: string, kind: NoteKind, content: string) => {
+  try {
+    const m = await prisma.$transaction(async (tx) => {
+      const created = await tx.consultMessage.create({ data: { consultId, senderType: "SYSTEM", senderId: consultId, content, callId, systemKind: kind } });
+      await emitSeamEvent("consult.message", { consultId, messageId: created.id }, tx);
+      return created;
+    });
+    kickSeamWebhookSender();
+    emitConsultMessage(consultId, { id: m.id, from: m.senderType, content: m.content, createdAt: m.createdAt.toISOString(), readAt: null, kind, callId });
+    return m;
+  } catch (e) {
+    if (isUnique(e)) return null;
+    console.warn("[consults] call note failed", (e as Error)?.message);
+    return null;
+  }
+};
+
+/** The doctor's short name and the patient's zone, for a consult's call lines. */
+const noteContext = async (consultId: string) => {
+  const c = await prisma.consultRequest.findUnique({ where: { id: consultId }, select: { claimedBy: { select: { firstName: true, lastName: true } }, patient: { select: { timeZone: true } } } });
+  return { doctor: doctorShort(c?.claimedBy), tz: c?.patient?.timeZone ?? null };
+};
+
+/** The line an ended call leaves: answered → its length; never answered → missed. */
+const endNote = async (call: Pick<ConsultCall, "id" | "consultId" | "answeredAt">, endedAt: Date) => {
+  if (call.answeredAt) return postCallNote(call.consultId, call.id, "call_ended", endedNote(call.answeredAt, endedAt));
+  const { doctor } = await noteContext(call.consultId);
+  return postCallNote(call.consultId, call.id, "call_missed", missedNote(doctor));
+};
+
+/**
+ * RINGING → ENDED (missed), only if it is still ringing — so joining in time,
+ * or a second sweep, wins/loses cleanly and the note is written once.
+ */
+export const markMissed = async (call: Pick<ConsultCall, "id" | "consultId" | "roomName">, now = new Date()) => {
+  const u = await prisma.consultCall.updateMany({ where: { id: call.id, state: "RINGING" }, data: { state: "ENDED", endedAt: now, endReason: "missed" } });
+  if (!u.count) return false;
+  emitConsultCall(call.consultId, call.id, "ENDED");
+  void deleteRoom(call.roomName).catch(() => undefined);
+  const { doctor } = await noteContext(call.consultId);
+  await postCallNote(call.consultId, call.id, "call_missed", missedNote(doctor));
+  return true;
+};
+
+const ringExpired = (c: Pick<ConsultCall, "state" | "createdAt">, now = Date.now()) => c.state === "RINGING" && now - c.createdAt.getTime() >= RING_TIMEOUT_MS;
+
+/** Every RINGING call older than RING_TIMEOUT_MS becomes missed. Returns how many. Idempotent. */
+export const sweepMissedCalls = async (now = new Date()) => {
+  const due = await prisma.consultCall.findMany({
+    where: { state: "RINGING", createdAt: { lte: new Date(now.getTime() - RING_TIMEOUT_MS) } },
+    select: { id: true, consultId: true, roomName: true },
+    take: 50,
+  });
+  let n = 0;
+  for (const c of due) if (await markMissed(c, now)) n++;
+  return n;
+};
+
+let sweepTimer: NodeJS.Timeout | null = null;
+/** In-process sweep every 15 s (started at boot). Each call also gets its own timer at start; this catches restarts. */
+export const startMissedCallSweep = () => {
+  if (sweepTimer) return;
+  sweepTimer = setInterval(() => void sweepMissedCalls().catch((e) => console.warn("[consults] missed-call sweep failed", (e as Error)?.message)), 15_000);
+  sweepTimer.unref?.();
+};
 
 const unix = (d: Date) => Math.floor(d.getTime() / 1000);
 
@@ -63,8 +154,13 @@ const meetingToken = (room: string, o: { userName: string; owner: boolean; exp: 
 /** The consult's live call, ending it in place if its room has already expired. */
 const liveCall = async (consultId: string) => {
   const c = await prisma.consultCall.findFirst({ where: { consultId, state: { in: LIVE } }, orderBy: { createdAt: "desc" } });
+  if (c && ringExpired(c)) {
+    await markMissed(c);
+    return null;
+  }
   if (c && c.expiresAt.getTime() <= Date.now()) {
-    await prisma.consultCall.updateMany({ where: { id: c.id, state: { in: LIVE } }, data: { state: "ENDED", endedAt: c.expiresAt } });
+    const u = await prisma.consultCall.updateMany({ where: { id: c.id, state: { in: LIVE } }, data: { state: "ENDED", endedAt: c.expiresAt, endReason: c.answeredAt ? "expired" : "missed" } });
+    if (u.count) await endNote(c, c.expiresAt);
     return null;
   }
   return c;
@@ -92,7 +188,7 @@ export class ConsultCallService {
   static async start(clinicianId: string, consultId: string): Promise<CallJoin & { patientId: string }> {
     const c = await this.forClaimer(clinicianId, consultId);
     if (!isThreadOpen(c.status)) throw new ConsultError(409, "This consult has ended");
-    const doctor = c.claimedBy ? `Dr. ${c.claimedBy.lastName}`.trim() : "Doctor";
+    const doctor = c.claimedBy ? doctorShort(c.claimedBy) : "Doctor";
 
     let call = await liveCall(consultId);
     if (!call) {
@@ -101,12 +197,18 @@ export class ConsultCallService {
       const room = await createRoom(unix(expiresAt), { transcribe: transcribed });
       call = await prisma.consultCall.create({ data: { consultId, roomName: room.name, roomUrl: room.url, roomId: room.id, transcribed, startedById: clinicianId, expiresAt } });
       emitConsultCall(consultId, call.id, call.state);
+      const { tz } = await noteContext(consultId);
+      await postCallNote(consultId, call.id, "call_started", startedNote(doctorShort(c.claimedBy), call.createdAt, tz));
+      // Missed after RING_TIMEOUT_MS unless someone joined (the 15 s sweep covers a restart).
+      const ringing = { id: call.id, consultId, roomName: call.roomName };
+      setTimeout(() => void markMissed(ringing).catch(() => undefined), RING_TIMEOUT_MS + 1000).unref?.();
+      // The doctor's name is allowed in pushes (user, Dec 9 2026). Straight to the join screen.
       await push({
         userId: c.patientId,
         kind: "consult_call",
-        title: "Your Ollo doctor is ready for a video call",
-        body: "Open Ollo to join.",
-        route: `consults/${consultId}`,
+        title: `${doctorShort(c.claimedBy)} is calling you`,
+        body: "Video call about your check-in. Open Ollo to join.",
+        route: `consults/call/${consultId}`,
         dedupeKey: `consult:${consultId}:call:${call.id}`,
       });
     }
@@ -127,11 +229,15 @@ export class ConsultCallService {
   static async endLive(consultId: string) {
     const live = await prisma.consultCall.findFirst({ where: { consultId, state: { in: LIVE } }, orderBy: { createdAt: "desc" } });
     if (!live) return null;
-    const u = await prisma.consultCall.updateMany({ where: { id: live.id, state: { in: LIVE } }, data: { state: "ENDED", endedAt: new Date() } });
+    const now = new Date();
+    // Hung up before anyone joined = missed, same note as the timeout.
+    const endReason: CallEndReason = live.answeredAt ? "ended" : "missed";
+    const u = await prisma.consultCall.updateMany({ where: { id: live.id, state: { in: LIVE } }, data: { state: "ENDED", endedAt: now, endReason } });
     if (!u.count) return null;
-    const row = { ...live, state: "ENDED" as const, endedAt: new Date() };
+    const row = { ...live, state: "ENDED" as const, endedAt: now, endReason };
     emitConsultCall(consultId, live.id, "ENDED");
     void deleteRoom(live.roomName);
+    await endNote(live, now);
     return row;
   }
 
@@ -143,9 +249,16 @@ export class ConsultCallService {
     if (!call) throw new ConsultError(409, "The doctor isn't on a call right now");
     let current = call;
     if (call.state === "RINGING") {
-      await prisma.consultCall.updateMany({ where: { id: call.id, state: "RINGING" }, data: { state: "ACTIVE", answeredAt: new Date() } });
-      current = { ...call, state: "ACTIVE", answeredAt: new Date() };
-      emitConsultCall(consultId, call.id, "ACTIVE");
+      const u = await prisma.consultCall.updateMany({ where: { id: call.id, state: "RINGING" }, data: { state: "ACTIVE", answeredAt: new Date() } });
+      if (!u.count) {
+        // Lost a race (missed or ended a moment ago, or another device answered): only an ACTIVE call can still be joined.
+        const now = await prisma.consultCall.findUnique({ where: { id: call.id } });
+        if (!now || now.state !== "ACTIVE") throw new ConsultError(409, "The doctor isn't on a call right now");
+        current = now;
+      } else {
+        current = { ...call, state: "ACTIVE", answeredAt: new Date() };
+        emitConsultCall(consultId, call.id, "ACTIVE");
+      }
     }
     const token = await meetingToken(call.roomName, { userName: (c.patient.firstName ?? "").trim() || "Patient", owner: false, exp: unix(call.expiresAt) });
     return { call: toCallWire(current), roomUrl: call.roomUrl, token };

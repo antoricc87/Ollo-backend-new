@@ -82,7 +82,7 @@ const emit = (consultId: string, event: string, data: Record<string, unknown>) =
   }
 };
 
-export const emitConsultMessage = (consultId: string, message: { id: string; from: MessageSenderType; content: string; createdAt: string; readAt: string | null }) =>
+export const emitConsultMessage = (consultId: string, message: { id: string; from: MessageSenderType; content: string; createdAt: string; readAt: string | null; kind?: string | null; callId?: string | null }) =>
   emit(consultId, "consult:message", { message });
 
 export const emitConsultRead = (consultId: string, from: MessageSenderType) => emit(consultId, "consult:read", { from });

@@ -1,7 +1,10 @@
 const mockPrisma: any = {
-  consultRequest: { findFirst: jest.fn() },
-  consultCall: { findFirst: jest.fn(), findMany: jest.fn(), create: jest.fn(), updateMany: jest.fn(), update: jest.fn() },
+  consultRequest: { findFirst: jest.fn(), findUnique: jest.fn() },
+  consultCall: { findFirst: jest.fn(), findMany: jest.fn(), findUnique: jest.fn(), create: jest.fn(), updateMany: jest.fn(), update: jest.fn() },
+  consultMessage: { create: jest.fn() },
+  seamEvent: { create: jest.fn() },
 };
+mockPrisma.$transaction = jest.fn((fn: any) => fn(mockPrisma));
 jest.mock("../../src/utility/prismaClient", () => ({ __esModule: true, default: mockPrisma }));
 jest.mock("../../src/services/notifications/notifications.service", () => ({ sendNow: jest.fn() }));
 jest.mock("../../src/services/realtime/consultRealtime", () => ({ emitConsultCall: jest.fn(), emitConsultMessage: jest.fn(), emitConsultRead: jest.fn(), emitConsultStatus: jest.fn() }));
@@ -22,6 +25,9 @@ beforeEach(() => {
   delete process.env.DAILY_HIPAA;
   fetchSpy = jest.spyOn(globalThis, "fetch" as any);
   mockPrisma.consultCall.updateMany.mockResolvedValue({ count: 1 });
+  mockPrisma.$transaction.mockImplementation((fn: any) => fn(mockPrisma));
+  mockPrisma.consultRequest.findUnique.mockResolvedValue({ claimedBy: { firstName: "Giulia", lastName: "Rossi" }, patient: { timeZone: "Europe/Rome" } });
+  mockPrisma.consultMessage.create.mockImplementation(async ({ data }: any) => ({ id: `m-${data.systemKind}`, createdAt: new Date(), readAt: null, ...data }));
 });
 afterEach(() => fetchSpy.mockRestore());
 
@@ -64,7 +70,12 @@ describe("start (#14)", () => {
     expect(r).toMatchObject({ token: "tok-doc", call: { state: "RINGING" } });
     expect(emitConsultCall).toHaveBeenCalledWith("c-1", "call-1", "RINGING");
     const p = (sendNow as jest.Mock).mock.calls[0][0];
-    expect(p).toMatchObject({ userId: "p-1", kind: "consult_call", route: "consults/c-1" });
+    // The doctor's name in the title (allowed, Dec 9 2026); straight to the join screen.
+    expect(p).toMatchObject({ userId: "p-1", kind: "consult_call", title: "Dr. Rossi is calling you", route: "consults/call/c-1" });
+    // Ollo's "started a video call · HH:mm" line, in the patient's zone.
+    const note = mockPrisma.consultMessage.create.mock.calls[0][0].data;
+    expect(note).toMatchObject({ consultId: "c-1", senderType: "SYSTEM", callId: "call-1", systemKind: "call_started" });
+    expect(note.content).toMatch(/^Dr\. Rossi started a video call · \d\d:\d\d$/);
   });
 
   it("a second start rejoins the live call: no new room, no second ring", async () => {
@@ -124,6 +135,83 @@ describe("end (#15)", () => {
   });
 });
 
+
+/* ------------------------- missed calls (Dec 9 2026) ------------------------- */
+
+const { sweepMissedCalls, markMissed, postCallNote, RING_TIMEOUT_MS, startedNote, endedNote, missedNote } = require("../../src/services/seam/phase1/consultCall.model");
+const notes = () => mockPrisma.consultMessage.create.mock.calls.map((c: any[]) => c[0].data);
+
+describe("missed calls", () => {
+  it("a call still ringing after 2 minutes becomes missed: ENDED/missed, both sides signalled, Ollo's note, room deleted", async () => {
+    const now = new Date("2026-12-09T14:02:01Z");
+    mockPrisma.consultCall.findMany.mockResolvedValueOnce([{ id: "call-1", consultId: "c-1", roomName: "ollo-abc" }]);
+    fetchSpy.mockResolvedValue(ok({ deleted: true }));
+    expect(await sweepMissedCalls(now)).toBe(1);
+    // Only RINGING calls created at least 2 minutes ago.
+    expect(mockPrisma.consultCall.findMany.mock.calls[0][0].where).toEqual({ state: "RINGING", createdAt: { lte: new Date(now.getTime() - RING_TIMEOUT_MS) } });
+    expect(mockPrisma.consultCall.updateMany).toHaveBeenCalledWith({ where: { id: "call-1", state: "RINGING" }, data: { state: "ENDED", endedAt: now, endReason: "missed" } });
+    expect(emitConsultCall).toHaveBeenCalledWith("c-1", "call-1", "ENDED");
+    expect(notes()).toEqual([expect.objectContaining({ systemKind: "call_missed", callId: "call-1", content: "You missed a call from Dr. Rossi. They can call again, or you can write to them here." })]);
+    // The doctor's screen hears it through the clinician service (ids only).
+    expect(mockPrisma.seamEvent.create).toHaveBeenCalledWith({ data: { type: "consult.message", data: { consultId: "c-1", messageId: "m-call_missed" } } });
+    expect(sendNow).not.toHaveBeenCalled(); // no second push for a missed call
+  });
+
+  it("not missed when the patient joined in time: the conditional update finds no RINGING call, nothing written", async () => {
+    mockPrisma.consultCall.updateMany.mockResolvedValueOnce({ count: 0 });
+    expect(await markMissed({ id: "call-1", consultId: "c-1", roomName: "ollo-abc" })).toBe(false);
+    expect(mockPrisma.consultMessage.create).not.toHaveBeenCalled();
+    expect(emitConsultCall).not.toHaveBeenCalled();
+  });
+
+  it("joining at 1:59 answers it; at 2:00 it is already missed (409) and the note is posted", async () => {
+    mockPrisma.consultRequest.findFirst.mockResolvedValueOnce({ id: "c-1", patient: { firstName: "Ada" } });
+    mockPrisma.consultCall.findFirst.mockResolvedValueOnce(callRow({ createdAt: new Date(Date.now() - RING_TIMEOUT_MS + 1000) }));
+    fetchSpy.mockResolvedValueOnce(ok({ token: "tok-pat" }));
+    expect((await ConsultCallService.patientJoin("p-1", "c-1")).call.state).toBe("ACTIVE");
+    expect(notes()).toEqual([]);
+
+    jest.clearAllMocks();
+    mockPrisma.consultCall.updateMany.mockResolvedValue({ count: 1 });
+    mockPrisma.consultRequest.findFirst.mockResolvedValueOnce({ id: "c-1", patient: { firstName: "Ada" } });
+    mockPrisma.consultCall.findFirst.mockResolvedValueOnce(callRow({ createdAt: new Date(Date.now() - RING_TIMEOUT_MS) }));
+    fetchSpy.mockResolvedValue(ok({ deleted: true }));
+    await expect(ConsultCallService.patientJoin("p-1", "c-1")).rejects.toMatchObject({ status: 409 });
+    expect(notes().map((n: any) => n.systemKind)).toEqual(["call_missed"]);
+  });
+
+  it("each note is posted once: a second sweep loses the conditional update; a duplicate write (unique callId+kind) is a no-op", async () => {
+    mockPrisma.consultCall.updateMany.mockResolvedValueOnce({ count: 1 }).mockResolvedValueOnce({ count: 0 });
+    fetchSpy.mockResolvedValue(ok({ deleted: true }));
+    await markMissed({ id: "call-1", consultId: "c-1", roomName: "ollo-abc" });
+    await markMissed({ id: "call-1", consultId: "c-1", roomName: "ollo-abc" });
+    expect(notes()).toHaveLength(1);
+    mockPrisma.consultMessage.create.mockRejectedValueOnce(Object.assign(new Error("unique"), { code: "P2002" }));
+    expect(await postCallNote("c-1", "call-1", "call_missed", "x")).toBeNull();
+  });
+
+  it("ending: an answered call leaves 'Video call · N min'; hanging up before anyone joined is missed", async () => {
+    const answeredAt = new Date(Date.now() - 12 * 60_000);
+    mockPrisma.consultRequest.findFirst.mockResolvedValueOnce(consult());
+    mockPrisma.consultCall.findFirst.mockResolvedValueOnce(callRow({ state: "ACTIVE", answeredAt }));
+    fetchSpy.mockResolvedValue(ok({ deleted: true }));
+    expect((await ConsultCallService.end("cl-1", "c-1")).call).toMatchObject({ state: "ENDED", endReason: "ended" });
+    expect(notes()).toEqual([expect.objectContaining({ systemKind: "call_ended", content: "Video call · 12 min" })]);
+
+    jest.clearAllMocks();
+    mockPrisma.consultCall.updateMany.mockResolvedValue({ count: 1 });
+    mockPrisma.consultRequest.findFirst.mockResolvedValueOnce(consult());
+    mockPrisma.consultCall.findFirst.mockResolvedValueOnce(callRow());
+    expect((await ConsultCallService.end("cl-1", "c-1")).call).toMatchObject({ endReason: "missed" });
+    expect(notes().map((n: any) => n.systemKind)).toEqual(["call_missed"]);
+  });
+
+  it("copy", () => {
+    expect(startedNote("Dr. Rossi", new Date("2026-12-09T13:05:00Z"), "Europe/Rome")).toBe("Dr. Rossi started a video call · 14:05");
+    expect(endedNote(new Date("2026-12-09T13:05:00Z"), new Date("2026-12-09T13:05:20Z"))).toBe("Video call · 1 min");
+    expect(missedNote("Dr. Rossi")).toBe("You missed a call from Dr. Rossi. They can call again, or you can write to them here.");
+  });
+});
 
 /* ---------------------- call transcription (test mode, #17) ---------------------- */
 

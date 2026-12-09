@@ -2110,8 +2110,13 @@ model ConsultMessage {
   /// Set when the other side has fetched it.
   readAt     DateTime?
   createdAt  DateTime          @default(now())
+  /// SYSTEM lines about a video call (Dec 9 2026): the call, and which line —
+  /// call_started · call_ended · call_missed. One of each per call (unique).
+  callId     String?
+  systemKind String?
 
   @@index([consultId, createdAt])
+  @@unique([callId, systemKind])
 }
 
 /// The finished visit as the patient sees it (Phase 1, Dec 8 2026): published by
@@ -2157,6 +2162,8 @@ model ConsultCall {
   /// When the patient first joined (RINGING → ACTIVE).
   answeredAt  DateTime?
   endedAt     DateTime?
+  /// Why it ended (Dec 9 2026): missed (nobody joined within 2 minutes, or the doctor hung up before anyone did) · ended (answered, then hung up) · expired (room ran out). null while live.
+  endReason   String?
   expiresAt   DateTime
   /// Daily's room id (transcripts are listed by it).
   roomId      String?
