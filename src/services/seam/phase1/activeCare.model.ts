@@ -23,6 +23,8 @@ import { CarePlanService } from "../../careplan/carePlan.service";
  *   next_steps — a finished visit (90 days) whose care-plan steps they have not
  *               answered yet: "N next steps from Dr. X" (Dec 10 2026); not shown
  *               while the same visit's summary row is up
+ *   specialist_seen — the day after a booked specialist visit: "Did you see
+ *               the orthopedist?" until they say so
  * `encounterIds` = the check-ins these items cover, so the check-in row skips them.
  */
 const RING_FRESH_MS = 2 * 60_000;
@@ -34,7 +36,8 @@ export type ActiveItem =
   | { kind: "consult"; consultId: string; status: "WAITING" | "CLAIMED" | "IN_VISIT"; urgent: boolean; clinicianName: string | null; about: string | null; unread: number }
   | { kind: "same_day"; encounterId: string; signalKey: string; about: string; since: string }
   | { kind: "summary"; consultId: string; clinicianName: string | null; about: string | null; signedAt: string }
-  | { kind: "next_steps"; consultId: string; from: string; pending: number; signedAt: string };
+  | { kind: "next_steps"; consultId: string; from: string; pending: number; signedAt: string }
+  | { kind: "specialist_seen"; consultId: string; itemId: string; specialty: string; person?: string | null; bookedOn: string };
 
 export type ActiveCare = { items: ActiveItem[]; encounterIds: string[]; unread: number };
 
@@ -83,7 +86,7 @@ export const advisedSameDay = (e: EncounterRow) => {
 
 const RANK = { call: 0, unread: 1, same_day: 2, IN_VISIT: 3, CLAIMED: 4, WAITING: 5, summary: 6, next_steps: 7 } as const;
 
-export type PendingSteps = { consultId: string; from: string; signedAt: Date; pending: number };
+export type PendingSteps = { consultId: string; from: string; signedAt: Date; pending: number; seenAsk?: { itemId: string; specialty: string; person?: string | null; bookedOn: string } | null };
 
 /** Pure: rows → the strip. Exported for tests. */
 export const buildActiveCare = (consults: ConsultRow[], encounters: EncounterRow[], now: Date = new Date(), nextSteps: PendingSteps[] = []): ActiveCare => {
@@ -110,6 +113,7 @@ export const buildActiveCare = (consults: ConsultRow[], encounters: EncounterRow
   }
   const summaries = new Set(ranked.filter((r) => r.item.kind === "summary").map((r) => (r.item as { consultId: string }).consultId));
   for (const n of nextSteps) {
+    if (n.seenAsk) ranked.push({ rank: RANK.next_steps, urgent: false, at: +n.signedAt, encounterId: null, item: { kind: "specialist_seen", consultId: n.consultId, ...n.seenAsk } });
     if (n.pending <= 0 || summaries.has(n.consultId)) continue;
     ranked.push({ rank: RANK.next_steps, urgent: false, at: +n.signedAt, encounterId: null, item: { kind: "next_steps", consultId: n.consultId, from: n.from, pending: n.pending, signedAt: n.signedAt.toISOString() } });
   }

@@ -1,6 +1,8 @@
 import moment from "moment-timezone";
 import { Prisma } from "@prisma/client";
 import prisma from "../../utility/prismaClient";
+import { RegistryProvider, RegistryUnavailable, searchRegistry } from "./specialists/nppes.client";
+import { specialtyFor } from "./specialists/taxonomy";
 import { ActiveAdvice, activeAdvice, ADVICE_DAYS, CarePlanItem, isActionable, itemsOf, RecordItems } from "./carePlan.domain";
 
 /**
@@ -33,6 +35,8 @@ export type NextStep = {
   alreadyOnRecord?: boolean;
   /** FOLLOW_UP: the day Ollie would check in (signedAt + inDays, never before tomorrow). */
   dueOn?: string;
+  /** REFERRAL: "orthopedist" — the finder's name for it. */
+  specialist?: string | null;
 };
 
 const DAY = "YYYY-MM-DD";
@@ -125,6 +129,8 @@ export class CarePlanService {
       if (i.type === "DIAGNOSIS") s.alreadyOnRecord = mine.conditions.some((c) => same(c, i.text));
       if (i.type === "MEDICATION") s.alreadyOnRecord = mine.medications.some((m) => same(m, i.name));
       if (i.type === "FOLLOW_UP") s.dueOn = (s.data?.dueOn as string | undefined) ?? followUpDue(record.signedAt, i.inDays, today, tz);
+      // The plain name the finder uses ("an orthopedist"); null when the registry table has no match.
+      if (i.type === "REFERRAL") s.specialist = specialtyFor(i.specialty)?.person ?? null;
       return s;
     });
     // From the plan summary THEY uploaded — never a confirmation of coverage (the card says so).
@@ -147,7 +153,7 @@ export class CarePlanService {
    * The patient's answer to one step. `done` IS the confirmation: only here is
    * anything written outside the action row. Idempotent per state.
    */
-  static async act(patientId: string, consultId: string, itemId: string, op: "done" | "dismiss", input: { bookedOn?: string | null } = {}) {
+  static async act(patientId: string, consultId: string, itemId: string, op: "done" | "dismiss", input: { bookedOn?: string | null; seen?: boolean } = {}) {
     const { record } = await recordOf(patientId, consultId);
     const item = stepItemsOf(record.diagnoses, record.carePlan).find((i) => i.id === itemId);
     if (!item) throw new CarePlanError(404, "That step isn't on this visit");
@@ -160,9 +166,12 @@ export class CarePlanService {
       if (item.type === "DIAGNOSIS") data = { addedToRecord: await addToRecord(patientId, "condition", item.text, { onset: moment(record.signedAt).tz(tz).format(DAY) }) };
       if (item.type === "MEDICATION") data = { addedToRecord: await addToRecord(patientId, "medication", item.name, { dosage: [item.dose, item.frequency].filter(Boolean).join(", ") }) };
       if (item.type === "FOLLOW_UP") data = { dueOn: followUpDue(record.signedAt, item.inDays, today, tz) };
-      if (item.type === "REFERRAL" && input.bookedOn) {
-        if (!moment(input.bookedOn, DAY, true).isValid()) throw new CarePlanError(400, "bookedOn must be YYYY-MM-DD");
-        data = { bookedOn: input.bookedOn };
+      if (item.type === "REFERRAL") {
+        if (input.bookedOn && !moment(input.bookedOn, DAY, true).isValid()) throw new CarePlanError(400, "bookedOn must be YYYY-MM-DD");
+        // "I saw them" after the booked day keeps the booking and stamps the visit (the nudge then stops).
+        const before = await prisma.carePlanAction.findFirst({ where: { patientId, recordId: record.id, itemId }, select: { data: true } });
+        const prev = (before?.data ?? {}) as Record<string, unknown>;
+        data = { ...(input.seen ? prev : {}), ...(input.bookedOn ? { bookedOn: input.bookedOn } : {}), ...(input.seen ? { seenAt: now.toISOString() } : {}) };
       }
     }
     const fields = op === "done" ? { status: "DONE" as const, doneAt: now, dismissedAt: null, data: data as Prisma.InputJsonObject } : { status: "DISMISSED" as const, dismissedAt: now, doneAt: null };
@@ -206,14 +215,66 @@ export class CarePlanService {
   /** Per visit: steps still unanswered (for the dashboard's "N next steps from Dr. X"). */
   static async pendingByVisit(patientId: string, now = new Date()) {
     const recs = await CarePlanService.recentRecords(patientId, now);
-    const actions = recs.length ? await prisma.carePlanAction.findMany({ where: { patientId, recordId: { in: recs.map((r) => r.recordId) }, status: { not: "SUGGESTED" } }, select: { recordId: true, itemId: true } }) : [];
+    const actions = recs.length ? await prisma.carePlanAction.findMany({ where: { patientId, recordId: { in: recs.map((r) => r.recordId) }, status: { not: "SUGGESTED" } }, select: { recordId: true, itemId: true, type: true, status: true, data: true } }) : [];
+    const referralBookings = actions
+      .filter((a) => a.type === "REFERRAL" && a.status === "DONE")
+      .map((a) => ({ recordId: a.recordId, itemId: a.itemId, ...((a.data ?? {}) as { bookedOn?: string; seenAt?: string }) }))
+      .filter((b): b is { recordId: string; itemId: string; bookedOn: string; seenAt?: string } => typeof b.bookedOn === "string");
     return recs
       .map((r) => {
         const ids = stepItemsOf(r.diagnoses, r.items).filter(isActionable).map((i) => i.id);
         const answered = new Set(actions.filter((a) => a.recordId === r.recordId).map((a) => a.itemId));
-        return { consultId: r.consultId, from: doctorOf(r.clinicianName), signedAt: r.signedAt, pending: ids.filter((id) => !answered.has(id)).length };
+        return { consultId: r.consultId, from: doctorOf(r.clinicianName), signedAt: r.signedAt, pending: ids.filter((id) => !answered.has(id)).length, seenAsk: null as null | { itemId: string; specialty: string; person: string | null; bookedOn: string } };
       })
-      .filter((r) => r.pending > 0);
+      .map((r) => {
+        // The day after a booked specialist visit: ask whether they went (until they say so or dismiss it).
+        const today = now.toISOString().slice(0, 10);
+        const rec = recs.find((x) => x.consultId === r.consultId)!;
+        const booked = referralBookings.find((b) => b.recordId === rec.recordId && b.bookedOn < today && !b.seenAt);
+        const ref = booked ? rec.items.find((i) => i.id === booked.itemId) : null;
+        return ref && ref.type === "REFERRAL" ? { ...r, seenAsk: { itemId: ref.id, specialty: ref.specialty, person: specialtyFor(ref.specialty)?.person ?? null, bookedOn: booked!.bookedOn } } : r;
+      })
+      .filter((r) => r.pending > 0 || r.seenAsk);
+  }
+
+  /**
+   * STEP 2 — specialists for a referral (Dec 10 2026). The registry gets the
+   * taxonomy and a location only (the ZIP they typed, else their state);
+   * Ollo clinicians of that specialty come first. Degrades to the Ollo list
+   * when the registry is down. The registry knows nothing about insurance
+   * networks or availability — the app says so.
+   */
+  static async specialists(patientId: string, consultId: string, itemId: string, input: { zip?: string | null } = {}, deps: { search?: typeof searchRegistry } = {}) {
+    const { record } = await recordOf(patientId, consultId);
+    const item = itemsOf(record.carePlan).find((i) => i.id === itemId);
+    if (!item || item.type !== "REFERRAL") throw new CarePlanError(404, "That referral isn't on this visit");
+    const zip = input.zip?.trim() || null;
+    if (zip && !/^\d{5}$/.test(zip)) throw new CarePlanError(400, "Enter a 5-digit ZIP code");
+    const sp = specialtyFor(item.specialty);
+    const state = zip ? null : (await prisma.patient.findUnique({ where: { id: patientId }, select: { state: true } }))?.state ?? null;
+    const base = { specialty: { written: item.specialty, person: sp?.person ?? null, taxonomy: sp?.taxonomy ?? null }, location: zip ? { zip } : state ? { state } : null };
+    const ollo = sp
+      ? (await prisma.clinician.findMany({ where: { isActive: true, specialty: { not: null } }, select: { id: true, firstName: true, lastName: true, specialty: true, clinicName: true, city: true, state: true }, take: 200 }))
+          .filter((c) => specialtyFor(c.specialty)?.key === sp.key)
+          .slice(0, 5)
+          .map((c) => ({ id: c.id, name: `Dr. ${c.firstName} ${c.lastName}`.trim(), specialty: c.specialty, clinic: c.clinicName, city: c.city, state: c.state }))
+      : [];
+    if (!sp) return { ...base, ollo, registry: [] as RegistryProvider[], registryStatus: "unmatched" as const };
+    if (!base.location) return { ...base, ollo, registry: [] as RegistryProvider[], registryStatus: "needs_location" as const };
+    const search = deps.search ?? searchRegistry;
+    try {
+      let registry = await search(zip ? { taxonomy: sp.taxonomy, postalCode: zip, limit: 50 } : { taxonomy: sp.taxonomy, state, limit: 50 });
+      // Few in that ZIP: the surrounding area (same 3-digit prefix), the exact ZIP kept first.
+      if (zip && registry.length < 8) {
+        const near = await search({ taxonomy: sp.taxonomy, postalCode: `${zip.slice(0, 3)}*`, limit: 50 });
+        registry = [...registry, ...near.filter((n) => !registry.some((r) => r.npi === n.npi))];
+      }
+      return { ...base, ollo, registry: registry.slice(0, 25), registryStatus: "ok" as const };
+    } catch (e) {
+      if (!(e instanceof RegistryUnavailable)) throw e;
+      console.warn("[care plan] NPI registry unavailable", e.message);
+      return { ...base, ollo, registry: [] as RegistryProvider[], registryStatus: "unavailable" as const };
+    }
   }
 
   /** Follow-ups the patient confirmed whose day has come and that were not asked yet. */

@@ -60,8 +60,10 @@ export default class Routes {
     this.app.get("/api/consults/:id/next-steps", verifyToken, handler("load your next steps", (p, req) => CarePlanService.list(p, String(req.params.id)), "Next steps fetched"));
     this.app.post("/api/consults/:id/next-steps/:itemId/done", verifyToken, handler("save that step", (p, req) => {
       const bookedOn = typeof req.body?.bookedOn === "string" && req.body.bookedOn.trim() ? req.body.bookedOn.trim() : null;
-      return CarePlanService.act(p, String(req.params.id), String(req.params.itemId), "done", { bookedOn });
+      return CarePlanService.act(p, String(req.params.id), String(req.params.itemId), "done", { bookedOn, seen: req.body?.seen === true });
     }, "Step saved"));
+    // Specialists for a referral: the registry gets the taxonomy and a location only (Step 2).
+    this.app.get("/api/consults/:id/next-steps/:itemId/specialists", verifyToken, handler("find specialists", (p, req) => CarePlanService.specialists(p, String(req.params.id), String(req.params.itemId), { zip: typeof req.query?.zip === "string" ? req.query.zip : null }), "Specialists fetched"));
     this.app.post("/api/consults/:id/next-steps/:itemId/dismiss", verifyToken, handler("save that step", (p, req) => CarePlanService.act(p, String(req.params.id), String(req.params.itemId), "dismiss"), "Step saved"));
     // The consult's conversation with the doctor who picked it up (not Ollie, not the care-team chat).
     this.app.get("/api/consults/:id/messages", verifyToken, handler("fetch the conversation", (p, req) => ConsultThreadService.patientThread(p, String(req.params.id)), "Messages fetched"));

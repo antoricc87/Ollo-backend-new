@@ -190,6 +190,10 @@ describe("active care: next steps row", () => {
     const a = buildActiveCare([consult()], [], new Date("2026-12-03"), pending);
     expect(a.items).toEqual([{ kind: "next_steps", consultId: "c-1", from: "Dr. Rossi", pending: 4, signedAt: signedAt.toISOString() }]);
   });
+  it("after a booked specialist day: 'did you see them?' row, even with nothing else pending", () => {
+    const a = buildActiveCare([], [], new Date("2026-12-20"), [{ ...pending[0], pending: 0, seenAsk: { itemId: "i1", specialty: "Orthopedics", bookedOn: "2026-12-18" } }]);
+    expect(a.items).toEqual([{ kind: "specialist_seen", consultId: "c-1", itemId: "i1", specialty: "Orthopedics", bookedOn: "2026-12-18" }]);
+  });
   it("not while the same visit's summary row is up, nor with nothing pending", () => {
     expect(buildActiveCare([consult({ record: { signedAt, patientViewedAt: null } })], [], new Date("2026-12-03"), pending).items.map((i: any) => i.kind)).toEqual(["summary"]);
     expect(buildActiveCare([], [], new Date("2026-12-03"), [{ ...pending[0], pending: 0 }]).items).toEqual([]);
