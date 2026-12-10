@@ -3,6 +3,7 @@ import { Prisma } from "@prisma/client";
 import prisma from "../../utility/prismaClient";
 import { RegistryProvider, RegistryUnavailable, searchRegistry } from "./specialists/nppes.client";
 import { specialtyFor } from "./specialists/taxonomy";
+import { resolveProtocol } from "../encounter/domain/protocols";
 import { ActiveAdvice, activeAdvice, ADVICE_DAYS, CarePlanItem, isActionable, itemsOf, RecordItems } from "./carePlan.domain";
 
 /**
@@ -56,6 +57,12 @@ export const byPracticeZip = <T extends { zip: string }>(xs: T[], zip: string): 
   const rank = (p: T) => (p.zip === zip ? 0 : p.zip.slice(0, 3) === zip.slice(0, 3) ? 1 : 2);
   return xs.map((p, i) => ({ p, i })).sort((a, b) => rank(a.p) - rank(b.p) || a.i - b.i).map((x) => x.p);
 };
+
+/** The handover check-in: one week after the visit, when the doctor set no follow-up. */
+export const HANDOVER_DAYS = 7;
+export const HANDOVER_ITEM = "handover-followup";
+/** signedAt + HANDOVER_DAYS as a UTC day. Pure. */
+export const handoverDue = (signedAt: Date) => new Date(signedAt.getTime() + HANDOVER_DAYS * 86_400_000).toISOString().slice(0, 10);
 
 /** FOLLOW_UP's date: signedAt + inDays, local day; never today or earlier. Pure. */
 export const followUpDue = (signedAt: Date, inDays: number, today: string, tz: string): string => {
@@ -195,7 +202,7 @@ export class CarePlanService {
     const since = new Date(now.getTime() - ADVICE_DAYS * 86_400_000);
     const rows = await prisma.consultRecord.findMany({
       where: { signedAt: { gte: since }, consult: { patientId } },
-      select: { id: true, consultId: true, clinicianName: true, signedAt: true, carePlan: true, diagnoses: true, consult: { select: { claimedById: true } } },
+      select: { id: true, consultId: true, clinicianName: true, signedAt: true, carePlan: true, diagnoses: true, consult: { select: { claimedById: true, encounter: { select: { complaintKey: true } } } } },
       orderBy: { signedAt: "desc" },
       take: 20,
     });
@@ -208,6 +215,7 @@ export class CarePlanService {
       items: itemsOf(r.carePlan),
       diagnoses: r.diagnoses,
       claimedById: r.consult.claimedById,
+      about: r.consult.encounter ? resolveProtocol(r.consult.encounter.complaintKey).title : null,
       dismissed: new Set(actions.filter((a) => a.recordId === r.id && a.status === "DISMISSED").map((a) => a.itemId)),
       done: new Set(actions.filter((a) => a.recordId === r.id && a.status === "DONE").map((a) => a.itemId)),
     }));
@@ -285,15 +293,50 @@ export class CarePlanService {
     }
   }
 
-  /** Follow-ups the patient confirmed whose day has come and that were not asked yet. */
+  /**
+   * DOCTOR HANDOVER (ruling Dec 10 2026): a visit whose care plan set no
+   * FOLLOW_UP still gets ONE plain "how is it now?" about HANDOVER_DAYS after
+   * signing. Stored as a FOLLOW_UP action the patient did not have to confirm
+   * (itemId HANDOVER_ITEM, data.auto) so the doctor's follow-up path asks it
+   * and "not better" goes back to the same doctor (preferredFromFollowUp).
+   * Only visits signed in the last HANDOVER_DAYS: older ones are never asked.
+   */
+  static async ensureHandoverFollowUps(patientId: string, now = new Date()) {
+    const since = new Date(now.getTime() - HANDOVER_DAYS * 86_400_000);
+    const recs = await prisma.consultRecord.findMany({
+      where: { signedAt: { gte: since }, consult: { patientId, status: "DONE" } },
+      select: { id: true, consultId: true, signedAt: true, carePlan: true },
+    });
+    const missing = recs.filter((r) => !itemsOf(r.carePlan).some((i) => i.type === "FOLLOW_UP"));
+    if (!missing.length) return 0;
+    const made = await prisma.carePlanAction.createMany({
+      data: missing.map((r) => ({ patientId, recordId: r.id, consultId: r.consultId, itemId: HANDOVER_ITEM, type: "FOLLOW_UP", status: "DONE" as const, doneAt: now, data: { dueOn: handoverDue(r.signedAt), auto: true } })),
+      skipDuplicates: true,
+    });
+    return made.count;
+  }
+
+  /** Follow-ups whose day has come and that were not asked yet: the ones the patient confirmed, and the handover one. */
   static async dueFollowUps(patientId: string, today: string) {
-    const rows = await prisma.carePlanAction.findMany({ where: { patientId, type: "FOLLOW_UP", status: "DONE" }, include: { record: { select: { clinicianName: true, carePlan: true, consult: { select: { claimedById: true } } } } } });
+    const rows = await prisma.carePlanAction.findMany({
+      where: { patientId, type: "FOLLOW_UP", status: "DONE" },
+      include: { record: { select: { clinicianName: true, carePlan: true, consult: { select: { claimedById: true, encounter: { select: { complaintKey: true } } } } } } },
+    });
     return rows
-      .map((r) => ({ row: r, data: (r.data ?? {}) as { dueOn?: string; askedAt?: string } }))
+      .map((r) => ({ row: r, data: (r.data ?? {}) as { dueOn?: string; askedAt?: string; auto?: boolean } }))
       .filter((x) => x.data.dueOn && x.data.dueOn <= today && !x.data.askedAt)
       .map((x) => {
         const item = itemsOf(x.row.record.carePlan).find((i) => i.id === x.row.itemId);
-        return { actionId: x.row.id, consultId: x.row.consultId, from: doctorOf(x.row.record.clinicianName), reason: item?.type === "FOLLOW_UP" ? item.reason : null, data: x.data };
+        const enc = x.row.record.consult.encounter;
+        return {
+          actionId: x.row.id,
+          consultId: x.row.consultId,
+          from: doctorOf(x.row.record.clinicianName),
+          reason: item?.type === "FOLLOW_UP" ? item.reason : null,
+          handover: x.row.itemId === HANDOVER_ITEM,
+          about: enc ? resolveProtocol(enc.complaintKey).title : null,
+          data: x.data,
+        };
       });
   }
 

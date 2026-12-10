@@ -51,12 +51,12 @@ export const isActionable = (i: { type: string }) => i.type !== "WARNING_SIGN";
 export const ADVICE_DAYS = 90;
 const DAY_MS = 86_400_000;
 
-export type RecordItems = { consultId: string; clinicianName: string; signedAt: Date; items: CarePlanItem[]; dismissed: Set<string> };
+export type RecordItems = { consultId: string; clinicianName: string; signedAt: Date; items: CarePlanItem[]; dismissed: Set<string>; /** The check-in the visit came from, e.g. "Joint pain" (warning-sign wording). */ about?: string | null };
 export type ActiveAdvice = {
   nutrition: { from: string; instruction: string; tags: string[] }[];
   /** HARD constraints for workout design: never an exercise that involves any `avoid` entry. */
   restrictions: { from: string; instruction: string; avoid: string[]; until: string | null }[];
-  warningSigns: { from: string; text: string; itemId: string }[];
+  warningSigns: { from: string; text: string; itemId: string; about?: string | null }[];
 };
 
 /**
@@ -78,7 +78,7 @@ export const activeAdvice = (records: RecordItems[], now: Date): ActiveAdvice =>
       } else if (i.type === "NUTRITION" && age < ADVICE_DAYS * DAY_MS && !r.dismissed.has(i.id)) {
         out.nutrition.push({ from, instruction: i.instruction, tags: i.tags });
       } else if (i.type === "WARNING_SIGN" && age < ADVICE_DAYS * DAY_MS) {
-        out.warningSigns.push({ from, text: i.text, itemId: i.id });
+        out.warningSigns.push({ from, text: i.text, itemId: i.id, about: r.about ?? null });
       }
     }
   }

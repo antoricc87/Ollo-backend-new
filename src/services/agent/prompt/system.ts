@@ -221,14 +221,21 @@ They tapped End on a check-in about ${p.about.toLowerCase()}. End means PAUSE �
  */
 const trainingGateSection = (g: TrainingGate) => {
   const about = g.about.toLowerCase();
-  const head = `## Training with a check-in on record\nThey have a check-in about ${about} on record. Mentioning it again ("I still have…") is not a new symptom — no new check-in; record_followup if they say how it is now.`;
-  if (g.level === "hold")
-    return `${head} No training is designed while it stands: ${g.reasons.join("; ")}. Say so plainly, once, and offer the summary for a clinician, a message to the care team or a booking. Do not describe exercises in your own words instead.`;
+  const head = `## Training with a check-in on record (warn, don't block — ruling Dec 10 2026)\nThey have a check-in about ${about} on record. Mentioning it again ("I still have…") is not a new symptom — no new check-in; record_followup if they say how it is now (unless an Ollo doctor has it).`;
+  const never = ` Never present a session as helping, relieving or treating the ${about}${g.conditions.length ? `, or as being for ${g.conditions.join(" / ")}` : ""}, and never design exercises aimed at it.`;
+  if (g.level === "stop")
+    return g.stopKind === "crisis"
+      ? `${head} The check-in stopped so they could get support first: no training. If they ask for a workout, gently come back to how they are and the support on the check-in card.`
+      : `${head} What they reported (${g.reasons.join("; ")}) is on the emergency list: no workout. If they ask for one, say plainly to call their emergency number or get to an emergency department now.`;
+  if (g.level === "light")
+    return `${head} Exertion itself is the question for ${about}. A training request: the design tool first returns a one-time mention — offer the doctor, ask if they still want to move. If they insist, only a very light session (walking, gentle stretching) is built, labelled as such.${never}`;
+  if (g.level === "flagged")
+    return `${head} They reported a warning sign (${g.reasons.join("; ")}), not an emergency. A training request is still answered: call the design tool — the first time it returns a one-time mention (name it, offer the doctor, ask if they still want the session); when they still want it, it is built with the check-in and the stop-if list on the card. Then ASK whether to keep their ${g.part} out of it — never decide that yourself. Mention it once, not every turn.${never}`;
   if (g.pending)
     return `${head} It is still being taken in this conversation and no warning sign has matched. A training request is designed NOW, by the design tools, as a general, lighter session or week (they apply this themselves) — never wait for the check-in, and never make finishing it a condition. After the card, offer in one line to finish the check-in. If they say they don't want it, end_checkin.`;
   if (g.level === "general")
-    return `${head} No warning sign matched, but their answers say to go carefully (${g.reasons.join("; ")}). So: recommend a clinician or physiotherapist ONCE for anything aimed at the ${about} — then still help. A training request gets a general, lighter session or week from the design tools (they apply this themselves); you may also offer to lighten their saved week or to keep the limitation, in their words, in their training profile. Never present any of it as helping, relieving or treating the ${about}${g.conditions.length ? `, or as being for ${g.conditions.join(" / ")}` : ""}. Don't repeat the clinician line every turn, and never make being "cleared" a condition for helping.`;
-  return `${head} No warning sign matched and nothing in their answers calls for holding back, so training requests are designed as usual. Pass what they said about the ${about} as the request, in their words. Still never present a session as treating it.`;
+    return `${head} Their answers say to go carefully (${g.reasons.join("; ")}). Recommend a clinician or physiotherapist ONCE for anything aimed at the ${about} — then still help: a general, lighter session or week from the design tools, with the check-in flag on the card. Don't repeat the clinician line every turn, and never make being "cleared" a condition for helping.${never}`;
+  return `${head} ${g.doctor?.status === "seen" ? `${g.doctor.name ?? "An Ollo doctor"} saw them for it; ` : ""}Training requests are designed as usual and the card carries the check-in. Pass what they said about the ${about} as the request, in their words.${never}`;
 };
 
 /**
@@ -270,7 +277,7 @@ export type DoctorOnCheckin = { about: string; doctor: string | null; status: "w
 const doctorSection = (rows: DoctorOnCheckin[]) => {
   const line = (r: DoctorOnCheckin) =>
     `- ${r.about}: ${r.status === "waiting" ? "sent to an Ollo doctor, waiting for one to pick it up" : r.status === "with" ? `${r.doctor ?? "an Ollo doctor"} has it and is talking with them in the app` : `${r.doctor ?? "an Ollo doctor"} finished the visit and shared a visit summary in the app`}`;
-  return `## An Ollo doctor has a check-in from this conversation
+  return `## An Ollo doctor has one of their check-ins (in this or another conversation)
 ${rows.map(line).join("\n")}
 - For anything about that symptom — how it is now, what it could be, what to do, medicines — point them to the doctor: the conversation with the doctor${rows.some((r) => r.status === "done") ? ", or the visit summary," : ""} under Signals in the Health tab. One line, warmly; don't repeat it every turn.
 - Do not start a new check-in about it, do not assess it, do not record follow-ups for it, and do not offer to book or to ask a doctor — that is already done.
@@ -291,7 +298,7 @@ export function buildSystemPrompt(input: {
   assessedConditions?: string[];
   trainingGate?: TrainingGate | null;
   followed?: FollowedCheckin[];
-  /** Check-ins from this conversation an Ollo doctor has. */
+  /** Check-ins an Ollo doctor has, patient-wide (Dec 10 2026: Ollie knows open doctor cases in every chat). */
   doctor?: DoctorOnCheckin[];
   /** The area packs loaded for this turn; their rules follow the core ones. Default: all. */
   packs?: readonly PackKey[];

@@ -23,7 +23,8 @@ import { EncounterState, emptyState, Protocol, Slot, SlotValue, TrippedFlag } fr
 import { calculateAgeFromDob } from "../../../utils/calculateAgefromDob";
 import { checkinModeFor } from "../domain/mode";
 import { CHECKIN_DISCLAIMER, type Assessment } from "../domain/assessment";
-import { GATE_DAYS, strictestGate, TrainingGate, trainingGateFor } from "../domain/trainingGate";
+import { alreadyMentioned, GATE_DAYS, strictestGate, TrainingGate, trainingGateFor } from "../domain/trainingGate";
+import { itemsOf } from "../../careplan/carePlan.domain";
 import { requestConsultForEncounter } from "../../seam/phase1/consult.model";
 
 /**
@@ -175,6 +176,9 @@ const patientContext = async (patientId: string) => {
  * live one, else the latest a doctor took, else the latest. Scoped by the
  * encounter ids the caller already loaded for its own patient.
  */
+/** "Dr. Rossi" from the record's clinician name. */
+const doctorName = (full: string) => (full.trim() ? `Dr. ${full.trim().split(/\s+/).slice(-1)[0]}` : null);
+
 const doctorLinks = async (encounterIds: string[]): Promise<Map<string, DoctorLink>> => {
   const out = new Map<string, DoctorLink>();
   if (!encounterIds.length) return out;
@@ -736,12 +740,15 @@ class EncounterService {
    * their follow-ups can be left out.
    */
   async withDoctor(patientId: string, threadId: string | null) {
-    const rows = await prisma.encounter.findMany({ where: { patientId, ...(threadId ? { threadId } : {}), consults: { some: {} } }, orderBy: { createdAt: "desc" }, take: 10, select: { id: true, complaintKey: true } });
+    const rows = await prisma.encounter.findMany({ where: { patientId, ...(threadId ? { threadId } : {}), consults: { some: {} } }, orderBy: { createdAt: "desc" }, take: 10, select: { id: true, complaintKey: true, closedAt: true } });
     const links = await doctorLinks(rows.map((r) => r.id));
+    // A finished visit stays in the prompt for GATE_DAYS after its close (patient-wide since Dec 10 2026), not forever.
+    const fresh = Date.now() - GATE_DAYS * 86400000;
     return rows
       .map((r) => {
         const d = links.get(r.id);
         if (!d) return null;
+        if (d.status === "DONE" && r.closedAt && r.closedAt.getTime() < fresh) return null;
         const status = d.status === "WAITING" ? "waiting" : d.status === "DONE" && d.doctor ? "done" : (d.status === "CLAIMED" || d.status === "IN_VISIT") ? "with" : null;
         return status ? { id: r.id, about: resolveProtocol(r.complaintKey).title, doctor: d.doctor, status: status as "waiting" | "with" | "done" } : null;
       })
@@ -792,33 +799,75 @@ class EncounterService {
    * Patient-wide for a FINISHED check-in: a workout asked for in a new
    * conversation the next day is shaped by it. Null = nothing recent on record.
    * The workout tools and the prompt both read THIS, so they cannot disagree.
+   * Ruling Dec 10 2026 (warn, don't block): a check-in an Ollo doctor has never
+   * lapses after GATE_DAYS, and one closed seen_by_doctor keeps a flag for
+   * GATE_DAYS unless the doctor's care plan carries ACTIVITY advice (that
+   * advice then shapes the workout instead).
    */
   async trainingGate(patientId: string, threadId: string | null = null): Promise<TrainingGate | null> {
+    return strictestGate(await this.trainingGates(patientId, threadId));
+  }
+
+  /** Every check-in on record that shapes training, strictest first. */
+  async trainingGates(patientId: string, threadId: string | null = null): Promise<TrainingGate[]> {
     const since = new Date(Date.now() - GATE_DAYS * 86400000);
+    const live = ["WAITING", "CLAIMED", "IN_VISIT"] as const;
     const rows = await prisma.encounter.findMany({
-      // A follow-up answer keeps it current: it is a child row, so it never touches updatedAt.
-      where: { patientId, status: { in: ["OPEN", "ABANDONED"] }, OR: [{ updatedAt: { gte: since } }, { checkIns: { some: { createdAt: { gte: since } } } }] },
+      where: {
+        patientId,
+        OR: [
+          // A follow-up answer keeps it current: it is a child row, so it never touches updatedAt. A doctor on it: no lapse.
+          { status: { in: ["OPEN", "ABANDONED"] }, OR: [{ updatedAt: { gte: since } }, { checkIns: { some: { createdAt: { gte: since } } } }, { consults: { some: { status: { in: [...live] } } } }] },
+          { status: "CLOSED", outcome: "seen_by_doctor", closedAt: { gte: since } },
+        ],
+      },
       orderBy: { updatedAt: "desc" },
-      take: 5,
+      take: 8,
       include: { checkIns: { orderBy: { createdAt: "desc" }, take: 1, select: { trend: true, day: true } } },
     });
-    if (!rows.length) return null;
-    const assessments = await prisma.encounterEvent.findMany({
-      where: { encounterId: { in: rows.map((r) => r.id) }, kind: "assessment" },
-      orderBy: { seq: "desc" },
-      select: { encounterId: true, payload: true },
+    if (!rows.length) return [];
+    const ids = rows.map((r) => r.id);
+    const [assessments, mentions, links, seenRecords, lastUser] = await Promise.all([
+      prisma.encounterEvent.findMany({ where: { encounterId: { in: ids }, kind: "assessment" }, orderBy: { seq: "desc" }, select: { encounterId: true, payload: true } }),
+      prisma.encounterEvent.findMany({ where: { encounterId: { in: ids }, kind: "training_mention" }, orderBy: { seq: "desc" }, select: { encounterId: true, createdAt: true } }),
+      doctorLinks(ids),
+      prisma.consultRequest.findMany({
+        where: { patientId, encounterId: { in: rows.filter((r) => r.status === "CLOSED").map((r) => r.id) }, status: "DONE", record: { isNot: null } },
+        orderBy: { updatedAt: "desc" },
+        select: { encounterId: true, record: { select: { clinicianName: true, signedAt: true, carePlan: true } } },
+      }),
+      threadId ? prisma.agentMessage.findFirst({ where: { threadId, role: "USER", thread: { patientId } }, orderBy: { seq: "desc" }, select: { createdAt: true } }) : Promise.resolve(null),
+    ]);
+    const gates = rows.map((row) => {
+      const state = toState(row);
+      const last = assessments.find((a) => a.encounterId === row.id);
+      const mentionedAt = mentions.find((m) => m.encounterId === row.id)?.createdAt ?? null;
+      let doctor: TrainingGate["doctor"] = null;
+      if (row.status === "CLOSED") {
+        const seen = seenRecords.find((c) => c.encounterId === row.id)?.record;
+        // The doctor's ACTIVITY advice replaces the flag: the workout is built around it ("Built around Dr. X's advice").
+        if (!seen || itemsOf(seen.carePlan).some((i) => i.type === "ACTIVITY")) return null;
+        doctor = { status: "seen", name: doctorName(seen.clinicianName), on: seen.signedAt.toISOString().slice(0, 10) };
+      } else {
+        const d = links.get(row.id);
+        if (d && d.status === "WAITING") doctor = { status: "waiting", name: d.doctor, on: null };
+        else if (d && (d.status === "CLAIMED" || d.status === "IN_VISIT")) doctor = { status: "with", name: d.doctor, on: null };
+      }
+      const gate = trainingGateFor({ id: row.id, status: row.status, state, protocol: resolveProtocol(state.complaintKey) }, (last?.payload as any) ?? null, row.checkIns[0] ?? null, {
+        openedOn: row.createdAt.toISOString().slice(0, 10),
+        doctor,
+        mentioned: alreadyMentioned(mentionedAt, lastUser?.createdAt ?? null),
+      });
+      // An unfinished or ended interview established nothing: it shapes training only in the conversation it ran in.
+      return (gate.pending || row.status === "ABANDONED") && row.threadId !== threadId ? null : gate;
     });
-    return strictestGate(
-      rows
-        .map((row) => {
-          const state = toState(row);
-          const last = assessments.find((a) => a.encounterId === row.id);
-          const gate = trainingGateFor({ id: row.id, status: row.status, state, protocol: resolveProtocol(state.complaintKey) }, (last?.payload as any) ?? null, row.checkIns[0] ?? null);
-          // An unfinished or ended interview established nothing: it shapes training only in the conversation it ran in.
-          return (gate.pending || row.status === "ABANDONED") && row.threadId !== threadId ? null : gate;
-        })
-        .filter((g): g is TrainingGate => !!g)
-    );
+    return gates.filter((g): g is TrainingGate => !!g).sort((a, b) => (strictestGate([a, b]) === a ? -1 : 1));
+  }
+
+  /** Ollie mentioned this check-in's flag before a workout (flagged / light): logged once per turn, never PHI. */
+  async markTrainingMention(patientId: string, id: string, threadId: string | null) {
+    const row = await prisma.encounter.findFirst({ where: { id, patientId }, select: { id: true } });
+    if (row) await logEvent(row.id, "training_mention", { threadId });
   }
 
   /* ------------------------ the conversational path ------------------------ */

@@ -288,7 +288,7 @@ export const highestLevel = (flags: TrippedFlag[]): RedFlagLevel | null =>
  * (carePlan.domain matchWarningSigns); `matched` stays empty so patient copy
  * never quotes the doctor's line back as "you said".
  */
-export const doctorSignFlags = (text: string | null | undefined, signs: { text: string; itemId: string; from: string }[], year = new Date().getUTCFullYear()): TrippedFlag[] =>
+export const doctorSignFlags = (text: string | null | undefined, signs: { text: string; itemId: string; from: string; about?: string | null }[], year = new Date().getUTCFullYear()): TrippedFlag[] =>
   text && signs.length
     ? (matchWarningSigns(text, signs) as typeof signs).map((sgn) => ({
         ruleId: `careplan.${sgn.itemId}`,
@@ -296,8 +296,21 @@ export const doctorSignFlags = (text: string | null | undefined, signs: { text: 
         criterion: `Matches a warning sign ${sgn.from} gave the patient at a recent visit: "${sgn.text}"`,
         source: { org: `${sgn.from} — the patient's care plan`, year, url: "" },
         matched: [],
+        doctorAsked: { from: sgn.from, about: sgn.about ?? null, sign: sgn.text },
       }))
     : [];
 
 /** Adds flags not already present (by rule id). Never removes one. */
 export const withFlags = (flags: TrippedFlag[], extra: TrippedFlag[]): TrippedFlag[] => [...flags, ...extra.filter((f) => !flags.some((x) => x.ruleId === f.ruleId))];
+
+/** "Dr. Rossi asked you to watch for this after your joint pain visit: the knee becomes hot and swollen." Code-built (Dec 10 2026). */
+export const doctorWatchLines = (flags: TrippedFlag[]): string[] => {
+  const out: string[] = [];
+  for (const f of flags) {
+    const d = f.doctorAsked;
+    if (!d) continue;
+    const line = `${d.from} asked you to watch for this after your ${d.about ? `${d.about.toLowerCase()} ` : ""}visit: ${d.sign.charAt(0).toLowerCase()}${d.sign.slice(1).replace(/\.$/, "")}.`;
+    if (out.indexOf(line) < 0) out.push(line);
+  }
+  return out;
+};

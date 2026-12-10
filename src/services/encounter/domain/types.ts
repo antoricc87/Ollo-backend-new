@@ -56,6 +56,8 @@ export type TrippedFlag = {
    * raw-text screen; filled in from the slots for flags stored before Dec 9 2026.
    */
   matched?: string[];
+  /** A warning sign the patient's own doctor gave at a recent visit (Dec 10 2026): the patient is told who asked them to watch for it. */
+  doctorAsked?: { from: string; about: string | null; sign: string };
 };
 
 export type Phase =

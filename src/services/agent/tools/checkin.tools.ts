@@ -449,8 +449,12 @@ export const assessCheckin = defineTool({
           ...(gate
             ? {
                 training:
-                  gate.level === "hold"
+                  gate.level === "stop"
                     ? "No training is designed while this stands. If they asked for training help, say so in one line."
+                    : gate.level === "light"
+                    ? "Exertion is the open question here: offer the doctor first. If they still want to move, only a very light session (walking, stretching) can be designed."
+                    : gate.level === "flagged"
+                    ? "A workout can still be designed if they want one — it carries this check-in and the stop-if list on the card. If they asked for training help earlier, offer it in ONE line after the doctor offer."
                     : gate.level === "general"
                     ? "A general, lighter session or week can be designed now (not one aimed at the symptom). If they asked for training help earlier in this conversation, offer it in ONE line here and design it when they say yes — don't leave the request unanswered."
                     : "Training requests are designed as usual. If they asked for training help earlier in this conversation, offer it in one line here.",

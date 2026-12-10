@@ -3,7 +3,7 @@ import { buildSystemPrompt } from "../../src/services/agent/prompt/system";
 describe("Ollie's prompt when an Ollo doctor has a check-in from the conversation", () => {
   it("adds the section, naming the doctor and pointing to the doctor's conversation", () => {
     const p = buildSystemPrompt({ snapshotText: "S", doctor: [{ about: "Abdominal pain", doctor: "Dr. Rossi", status: "with" }] });
-    expect(p).toContain("## An Ollo doctor has a check-in from this conversation");
+    expect(p).toContain("## An Ollo doctor has one of their check-ins (in this or another conversation)");
     expect(p).toContain("Abdominal pain: Dr. Rossi has it");
     expect(p).toContain("do not offer to book or to ask a doctor");
   });

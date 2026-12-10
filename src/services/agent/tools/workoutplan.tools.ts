@@ -18,7 +18,7 @@ import { applyWeekEdits, dateOfDay, dayOfWeekday, firstNamedDay, neighbourClashe
 import { changesLine, keepUntouched, lengthAsked, sessionChanges } from "../../workouts/design/sessionEdit";
 import { deriveDefaults, type Defaults, type DefaultsInput } from "../../workouts/design/defaults";
 import encounterService from "../../encounter/model/encounter.model";
-import { generalSessionLine, stopLine, type TrainingGate } from "../../encounter/domain/trainingGate";
+import { flagFor, generalSessionLine, stopLine, type CheckinFlag, type TrainingGate } from "../../encounter/domain/trainingGate";
 
 /**
  * Designing training in the agent — on the SAME workouts domain that logs it.
@@ -250,9 +250,75 @@ const heldResult = (gate: TrainingGate) => ({
     held: true,
     about: gate.about,
     reasons: gate.reasons,
-    note: `No session is designed: ${gate.reasons.join("; ")}. Say that plainly in one or two lines, without softening, and offer what you can do — the summary for a clinician, a message to the care team, a booking. Do not describe exercises in your own words instead.`,
+    note:
+      gate.stopKind === "crisis"
+        ? "No workout: the check-in stopped so they could get support first. Do not talk about training. Point them, warmly and in one or two lines, to the support the check-in gave (the crisis line and emergency number on its card) and ask how they are."
+        : `No workout: ${gate.reasons.join("; ")} is on the list of things treated as an emergency. Say plainly, in one or two lines, to call their emergency number or get to an emergency department now — do not describe exercises, and do not offer a lighter version.`,
   },
 });
+
+/**
+ * FLAGGED / LIGHT, first time (ruling Dec 10 2026): Ollie mentions the check-in ONCE and offers the doctor; no
+ * session yet. The next request in a later turn is built (encounter event `training_mention` marks it).
+ */
+const mentionFirst = async (ctx: { patientId: string; threadId: string | null }, unmentioned: TrainingGate[]) => {
+  for (const g of unmentioned) await encounterService.markTrainingMention(ctx.patientId, g.checkinId, ctx.threadId);
+  const gate = unmentioned[0];
+  const flag = flagFor(gate);
+  const doctor =
+    gate.doctor?.status === "with" || gate.doctor?.status === "waiting"
+      ? `${flag.doctorLine} (an Ollo doctor already has it — do not offer another request)`
+      : "offer an Ollo doctor (they can ask from the check-in card, or say yes and you record_checkin_route ollo_doctor)";
+  const what = unmentioned.map((g) => flagFor(g).reported.join("; ") || g.about.toLowerCase()).join(" / ");
+  return {
+    result: {
+      designed: false,
+      mentionOnce: true,
+      about: unmentioned.map((g) => g.about),
+      told: flag.told,
+      reported: unmentioned.flatMap((g) => flagFor(g).reported),
+      note:
+        gate.level === "light"
+          ? `Before any workout, ONCE: say their ${gate.about.toLowerCase()} on record makes exertion a question for a clinician, and ${doctor}. Then ask if they still want to move today — if yes, call the design tool again next turn: it can only be a very light session (walking, gentle stretching). Do not design or describe exercises now. Two or three lines.`
+          : `Before the workout, ONCE: name what they reported (${what}) as something to have looked at, and ${doctor}. Then ask if they still want the session — if yes, call the design tool again next turn and it is built with the check-in and the stop-if list on the card. Do not design or describe exercises now. Two or three lines, no alarm.`,
+    },
+  };
+};
+
+/**
+ * What the check-ins on record do to this design call (encounter/domain/trainingGate.ts), strictest first.
+ * `stop` → the tool returns `outcome` as is. Otherwise: `caution` for the designer (general, lighter), `light`
+ * (very light only), the card flags (up to 3, strictest first) and the line for the model.
+ */
+type GateUse = { outcome?: { result: unknown }; caution: TrainingGate | null; light: boolean; flag: CheckinFlag | null; flags: CheckinFlag[]; modelNote: Record<string, string> };
+const useGate = async (ctx: { patientId: string; threadId: string | null }, gates: TrainingGate[]): Promise<GateUse> => {
+  const none = { caution: null, light: false, flag: null, flags: [], modelNote: {} };
+  const gate = gates[0];
+  if (!gate) return none;
+  if (gate.level === "stop") return { ...none, outcome: heldResult(gate) };
+  const unmentioned = gates.filter((g) => (g.level === "flagged" || g.level === "light") && !g.mentioned);
+  if (unmentioned.length) return { ...none, outcome: await mentionFirst(ctx, unmentioned) };
+  const flags = gates.slice(0, 3).map(flagFor);
+  const flag = flags[0];
+  const caution = gate.level === "normal" ? null : gate;
+  const modelNote: Record<string, string> = {};
+  const tap = flags.find((f) => f.ask)?.ask;
+  if (gate.level === "flagged")
+    modelNote.checkinFlag = `They still wanted it after you mentioned their ${gate.about.toLowerCase()} — the card carries it with the stop-if list. Don't repeat the warning. End with ONE question: "Want me to keep your ${gate.part} out of it?" — never decide that yourself; if they say yes, edit_workout with that request.`;
+  else if (gate.level === "light") modelNote.checkinFlag = `A very light session only (walking, gentle stretching) — the card says why. Say so in one line; don't repeat the doctor offer.`;
+  else modelNote.checkinFlag = `The card carries their ${gate.about.toLowerCase()} check-in${flag.doctorLine ? ` and "${flag.doctorLine}"` : ""}. Don't restate it; one clause at most.`;
+  if (tap) modelNote.checkinTap = `The card has a one-tap "${tap.label}". If they answer it, record_followup as usual.`;
+  return { caution, light: gate.level === "light", flag, flags, modelNote };
+};
+
+/** LIGHT: the only session that may be designed — short, walking and stretching. */
+const LIGHT_REQUEST = "VERY LIGHT ONLY: easy walking and gentle stretching, nothing strenuous, no intervals, no loaded lifts, no getting out of breath.";
+const lightSpec = <T extends { durationMin: number; focus: any; request?: string | null }>(spec: T, light: boolean): T =>
+  light ? { ...spec, durationMin: Math.min(spec.durationMin, 20), focus: "mobility", request: `${LIGHT_REQUEST}${spec.request ? `\n${spec.request}` : ""}` } : spec;
+
+/** "Built around Dr. Rossi's advice: …" — the doctor's ACTIVITY advice on the card, in code. */
+const adviceLines = (brief: { doctorRestrictions?: { from: string; instruction: string; avoid: string[] }[] } | null) =>
+  (brief?.doctorRestrictions ?? []).filter((r) => r.avoid.length).map((r) => `Built around ${r.from}'s advice: ${r.instruction}`);
 
 /**
  * Their latest message names a warning sign (numbness, leg weakness, chest pain, bladder trouble…): no session
@@ -317,21 +383,21 @@ export const editWorkout = defineTool({
     const previous = card.session as PlannedSessionInput;
     const warned = warningSignHeld(ctx);
     if (warned) return warned;
-    const gate = await encounterService.trainingGate(ctx.patientId, ctx.threadId);
-    if (gate?.level === "hold") return heldResult(gate);
-    const caution = gate?.level === "general" ? gate : null;
+    const gated = await useGate(ctx, await encounterService.trainingGates(ctx.patientId, ctx.threadId));
+    if (gated.outcome) return gated.outcome;
+    const { caution, flag } = gated;
     const profile = await TrainingProfileService.get(ctx.patientId);
     const brief = await buildBrief(ctx.patientId, { today: ctx.today, timeZone: ctx.timeZone, client: ctx.client });
     const date = previous.plannedFor && previous.plannedFor >= ctx.today ? previous.plannedFor : ctx.today;
     const asked = input.durationMin ?? lengthAsked(input.request as string, previous.durationMin);
     const designed = await designSession(
-      { durationMin: asked ?? previous.durationMin ?? DEFAULT_SESSION_MIN, focus: (previous.focus as any) ?? null, muscleGroups: previous.muscleGroups ?? [], place: (previous.place as any) ?? null, equipment: profile?.equipment ?? [], request: input.request as string, date, caution, previous: asPrevious(previous) },
+      lightSpec({ durationMin: asked ?? previous.durationMin ?? DEFAULT_SESSION_MIN, focus: (previous.focus as any) ?? null, muscleGroups: previous.muscleGroups ?? [], place: (previous.place as any) ?? null, equipment: profile?.equipment ?? [], request: input.request as string, date, caution, previous: asPrevious(previous) }, gated.light),
       brief
     );
     const session = keepUntouched(previous, designed.session, input.request as string);
     const changes = sessionChanges(previous, session);
     const draftId = randomUUID();
-    const cardData = { ...card, draftId, session, display: sessionDisplay(session), fit: { ...designed.fit, plain: plainIssues(designed.fit.issues ?? []) }, assumptions: designed.assumptions, lastLoads: Object.fromEntries(session.exercises!.filter((e) => brief.lastLoads[e.exerciseKey]).map((e) => [e.exerciseKey, brief.lastLoads[e.exerciseKey]])), caution: caution ? { about: caution.about, stopIf: caution.stopIf } : null, changedFrom: card.draftId ?? null };
+    const cardData = { ...card, draftId, session, display: sessionDisplay(session), fit: { ...designed.fit, plain: plainIssues(designed.fit.issues ?? []) }, assumptions: designed.assumptions, lastLoads: Object.fromEntries(session.exercises!.filter((e) => brief.lastLoads[e.exerciseKey]).map((e) => [e.exerciseKey, brief.lastLoads[e.exerciseKey]])), caution: caution ? { about: caution.about, stopIf: caution.stopIf } : null, checkinFlag: flag, checkinFlags: gated.flags, doctorAdvice: adviceLines(brief), changedFrom: card.draftId ?? null };
     registerSessionDraft(draftId, session, cardData);
     return {
       result: {
@@ -341,6 +407,7 @@ export const editWorkout = defineTool({
         fit: designed.fit.ok ? { ok: true } : { ok: false, issues: designed.fit.issues, note: "Say plainly what still misses; do not claim it fits." },
         note: `What is true: ${changesLine(changes)}. Say that in one line — name what was added, removed or changed and that the rest is as it was. Do not re-list the whole session; the card shows it. Nothing is saved.`,
         ...(caution ? { caution: cautionNote(caution, "session") } : {}),
+        ...gated.modelNote,
         ...keepLengthNote(asked, profile?.sessionMinutes),
       },
       cards: [{ type: "workout", title: session.title!, data: withExerciseFacts(cardData) }],
@@ -371,9 +438,11 @@ export const generateWorkout = defineTool({
     const { durationMin, place } = defaults;
     const warned = warningSignHeld(ctx);
     if (warned) return warned;
-    const gate = await encounterService.trainingGate(ctx.patientId, ctx.threadId);
-    if (gate?.level === "hold") return heldResult(gate);
-    const caution = gate?.level === "general" ? gate : null;
+    const gates = await encounterService.trainingGates(ctx.patientId, ctx.threadId);
+    const gate = gates[0] ?? null;
+    const gated = await useGate(ctx, gates);
+    if (gated.outcome) return gated.outcome;
+    const { caution, flag } = gated;
     const date = input.date && input.date >= ctx.today ? input.date : ctx.today;
     const brief = await buildBrief(ctx.patientId, { today: ctx.today, timeZone: ctx.timeZone, client: ctx.client });
     // The designer reads experience and usual days off the brief: give it the derived ones where the profile is silent.
@@ -383,12 +452,12 @@ export const generateWorkout = defineTool({
       const row = await WorkoutService.get(ctx.patientId, input.replaceSessionId);
       if (row && row.status === "PLANNED") replaces = { id: row.id, title: row.title ?? activityByKey(row.activityKey).label, date: row.plannedFor ?? date };
     }
-    const designed = await designSession({ durationMin, focus: defaults.focus, muscleGroups: input.muscleGroups ?? [], place, equipment: input.equipment ?? profile?.equipment ?? [], request: withTheirWords(input.request, ctx), date: replaces?.date ?? date, caution }, brief);
+    const designed = await designSession(lightSpec({ durationMin, focus: defaults.focus, muscleGroups: input.muscleGroups ?? [], place, equipment: input.equipment ?? profile?.equipment ?? [], request: withTheirWords(input.request, ctx), date: replaces?.date ?? date, caution }, gated.light), brief);
     const draftId = randomUUID();
     const display = sessionDisplay(designed.session);
     const active = await WorkoutPlanService.getActive(ctx.patientId);
     const inWeek = !!active && designed.session.plannedFor! >= active.startDate && designed.session.plannedFor! <= active.endDate;
-    const cardData = { draftId, session: designed.session, display, fit: { ...designed.fit, plain: plainIssues(designed.fit.issues ?? []) }, assumptions: [...defaults.assumed, ...designed.assumptions], slot: { date: designed.session.plannedFor, replaces, planId: inWeek ? active!.id : null, inWeek }, lastLoads: Object.fromEntries(designed.session.exercises!.filter((e) => brief.lastLoads[e.exerciseKey]).map((e) => [e.exerciseKey, brief.lastLoads[e.exerciseKey]])), timeZone: ctx.timeZone, caution: caution ? { about: caution.about, stopIf: caution.stopIf } : null };
+    const cardData = { draftId, session: designed.session, display, fit: { ...designed.fit, plain: plainIssues(designed.fit.issues ?? []) }, assumptions: [...defaults.assumed, ...designed.assumptions], slot: { date: designed.session.plannedFor, replaces, planId: inWeek ? active!.id : null, inWeek }, lastLoads: Object.fromEntries(designed.session.exercises!.filter((e) => brief.lastLoads[e.exerciseKey]).map((e) => [e.exerciseKey, brief.lastLoads[e.exerciseKey]])), timeZone: ctx.timeZone, caution: caution ? { about: caution.about, stopIf: caution.stopIf } : null, checkinFlag: flag, checkinFlags: gated.flags, doctorAdvice: adviceLines(brief) };
     registerSessionDraft(draftId, designed.session, cardData);
     return {
       result: {
@@ -399,6 +468,7 @@ export const generateWorkout = defineTool({
         assumptions: designed.assumptions,
         fit: designed.fit.ok ? { ok: true } : { ok: false, issues: designed.fit.issues, note: "Say plainly what still misses; do not claim it fits." },
         ...(caution ? { caution: cautionNote(caution, "session") } : {}),
+        ...gated.modelNote,
         // Workout first, check-in offered (ruling Nov 22 2026): the offer is code-decided, not left to the prompt.
         ...(!caution && !gate && trainingFirst(latestWords(ctx)).painNow
           ? { offerCheckin: "They described pain they have. End your reply with ONE line offering to go through it with them (e.g. \"If it's bothering you now, I can go through it with you — just say.\"). Don't promise or deny that exercise will fix it, and don't ask about the symptom yourself." }
@@ -438,9 +508,11 @@ export const generateWorkoutPlan = defineTool({
     const { durationMin, place } = defaults;
     const warned = warningSignHeld(ctx);
     if (warned) return warned;
-    const gate = await encounterService.trainingGate(ctx.patientId, ctx.threadId);
-    if (gate?.level === "hold") return heldResult(gate);
-    const caution = gate?.level === "general" ? gate : null;
+    const gated = await useGate(ctx, await encounterService.trainingGates(ctx.patientId, ctx.threadId));
+    if (gated.outcome) return gated.outcome;
+    // LIGHT: no training week — one very light session at a time (generate_workout).
+    if (gated.light) return { result: { designed: false, note: `No training week while their ${gated.flag?.about.toLowerCase()} is open: only a very light session (walking, gentle stretching) can be designed, one day at a time. Offer that in one line.` } };
+    const { caution, flag } = gated;
     const brief = await buildBrief(ctx.patientId, { today: ctx.today, timeZone: ctx.timeZone, client: ctx.client });
     brief.training = { ...(brief.training ?? { place, equipment: [], sessionMinutes: durationMin, preferredTime: null, limitations: null }), experience: defaults.experience, preferredDays: defaults.preferredDays } as any;
     // A week has its own mix of sessions; only what they did not describe falls back, and "mixed" there means "the designer's split".
@@ -468,6 +540,9 @@ export const generateWorkoutPlan = defineTool({
       title: week.title,
       notes,
       caution: caution ? { about: caution.about, stopIf: caution.stopIf } : null,
+      checkinFlag: flag,
+      checkinFlags: gated.flags,
+      doctorAdvice: adviceLines(brief),
       // The day to keep if only one happens — the card tags it "Priority".
       priorityDay: week.keepDay,
       startDate,
@@ -498,6 +573,7 @@ export const generateWorkoutPlan = defineTool({
         readingNote: "Open your reply with how you read the request, ONE line ('I read this as: …') — the purpose and the one or two implications that shaped the order of the days. If they correct it, redesign with the correction.",
         fit: week.fit.ok ? { ok: true } : { ok: false, issues: week.fit.issues, note: "Say plainly which days miss and why; offer to adjust. Do not claim it fits." },
         ...(caution ? { caution: cautionNote(caution, "week") } : {}),
+        ...gated.modelNote,
         ...assumedNote(weekAssumed),
         replaces: cardData.replaces,
         cardActions: "The card shows every day with its exercises, a 'Save this week' button and per-day Log/Swap once saved. Nothing is saved yet: if the user asks to save/keep/use it, call save_workout_plan with this draftId (a proposal they confirm) — otherwise mention once that the card has Save. Keep your text to the split, the days, and one highlight per session.",
@@ -561,9 +637,10 @@ export const editWorkoutPlan = defineTool({
     if (!card) return { result: { error: "No training week draft in this conversation to change — call generate_workout_plan first (for a saved week: move_workout, or generate_workout with replaceSessionId)." } };
     const warned = warningSignHeld(ctx);
     if (warned) return warned;
-    const gate = await encounterService.trainingGate(ctx.patientId, ctx.threadId);
-    if (gate?.level === "hold") return heldResult(gate);
-    const caution = gate?.level === "general" ? gate : null;
+    const gated = await useGate(ctx, await encounterService.trainingGates(ctx.patientId, ctx.threadId));
+    if (gated.outcome) return gated.outcome;
+    if (gated.light) return { result: { designed: false, note: "No training week while that check-in is open: only a very light session, one day at a time (generate_workout). Offer that in one line." } };
+    const { caution } = gated;
     const startDate: string = card.startDate ?? card.sessions[0].date;
     const days: number = Number(card.days) || 7;
     const place = card.brief?.place ?? null;

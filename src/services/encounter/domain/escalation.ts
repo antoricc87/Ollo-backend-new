@@ -1,5 +1,5 @@
 import { REGIONS, Region, emergencyNumbersLine } from "../../agent/safety/policy";
-import { reportedLines } from "./redflags";
+import { doctorWatchLines, reportedLines } from "./redflags";
 import { RedFlagLevel, TrippedFlag } from "./types";
 
 /**
@@ -70,10 +70,14 @@ export const escalationFor = (flags: TrippedFlag[], region?: Region | null): Esc
     };
   }
 
+  // Their own doctor's warning sign (Dec 10 2026): say who asked them to watch for it. Same escalation, same step.
+  const watched = doctorWatchLines(flags);
   return {
     level: "SEEK_CARE_NOW",
     title: SAME_DAY_TITLE,
-    body: reported.length ? "That's worth having a clinician look at today, rather than waiting." : "What you've told me is worth having a clinician look at today, rather than waiting.",
+    body: watched.length
+      ? `${watched.join(" ")} That's worth having a clinician look at today, rather than waiting.`
+      : reported.length ? "That's worth having a clinician look at today, rather than waiting." : "What you've told me is worth having a clinician look at today, rather than waiting.",
     reported,
     criteria: [],
     action: SAME_DAY_ACTION,

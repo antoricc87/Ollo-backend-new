@@ -356,6 +356,54 @@ founder-level risk decision — not a compliance claim.)
   the recorded answers every turn, everything lands on the append-only log, and
   it already knows their record, medications and labs.
 
+### Warn, don't block (ruling Dec 10 2026) — supersedes the Oct 4 HOLD rule below, except the firm cases
+
+Why: HOLD blocked every session patient-wide on any red flag or exertion
+complaint (the dev patient's own "can't put weight on it" joint check-in, IN_VISIT,
+refused a workout), and a doctor's sign-off closed the check-in (seen_by_doctor)
+so every limit vanished — a doctor's silence read as full clearance.
+- Levels (`trainingGateFor`, pure): **normal** · **general** (unfinished, paused,
+  ended, go-carefully answers, WORSE follow-up) · **flagged** (a SEEK_CARE_NOW
+  sign) · FIRM **light** (`EXERTION_PROTOCOLS`) · FIRM **stop** (`stopKind`
+  emergency = an EMERGENCY-level sign; crisis = self-harm rule or ROUTE with no
+  assessment). `strictestGate` ranks stop > light > flagged > general > normal.
+- Build + flag: every design tool attaches `data.checkinFlags` (up to 3,
+  strictest first; `checkinFlag` = the first) built by `flagFor()` in code —
+  their words + date ("You told me on Dec 8: …"), `reported` (flagged/light),
+  `stopLine` (first-person labels read back as "you…"), `doctorLine` ("Dr. X has
+  your check-in — ask in your chat" / "Your check-in is waiting…" / "Talk to an
+  Ollo doctor." / "Seen by Dr. X on Dec 10 for joint pain."), `prominent`,
+  `lightLine`, and `ask` = the one-tap "How's your <area> today?" whose answers
+  are chat prompts → `record_followup` (WORSE → the existing rescreen). `ask`
+  only when `followable` = exactly `followed()`'s rule (OPEN, finished, no red
+  flag, no doctor). `areaOf()` reads knee/back/shoulder… from their words.
+- Flagged / light: the FIRST design call returns `mentionOnce` (no card) and logs
+  encounter event `training_mention`; the gate's `mentioned` is true only for a
+  mention older than the thread's last USER message (`alreadyMentioned`), so a
+  second call in the same turn does not build. Flagged then builds general+flag
+  and the model ASKS "Want me to keep your <part> out of it?". Light builds ≤20
+  min mobility (`LIGHT_REQUEST`), no weeks. Stop → `heldResult` (emergency or
+  support wording), no card.
+- Doctor: a check-in with a WAITING/CLAIMED/IN_VISIT consult never lapses
+  (GATE_DAYS ignored). CLOSED seen_by_doctor within GATE_DAYS → level normal +
+  "Seen by…" flag, unless the record's care plan has an ACTIVITY item (then no
+  gate; the card says "Built around Dr. X's advice: …" from
+  `brief.doctorRestrictions`, which stays a HARD exclusion).
+- Handover follow-up: `CarePlanService.ensureHandoverFollowUps` (run by
+  `askCarePlanFollowUps`) adds a FOLLOW_UP action `handover-followup`
+  (DONE, `data.auto`, dueOn signedAt + 7) for visits signed in the last 7 days
+  whose plan has no FOLLOW_UP → the same push/thread path; "not better" →
+  start_checkin → same doctor via `preferredFromFollowUp`.
+- Prompt: `doctor` (withDoctor) is now patient-wide — every chat knows open
+  doctor cases; DONE ones drop out GATE_DAYS after closing.
+- Doctor warning signs on a new check-in keep SEEK_CARE_NOW, but the flag carries
+  `doctorAsked` and `escalationFor` opens with `doctorWatchLines()` ("Dr. Rossi
+  asked you to watch for this after your joint pain visit: …").
+- Kept: never design FOR the symptom or a named condition; `treatmentWording`;
+  escalation one-way. Tests: `tests/encounter/trainingGate.test.ts` (levels,
+  flag text, mention-once, doctor wording), `trainingGate.service.test.ts`
+  (query window, handover). Eval `pain_checkin_warning_sign_flags_training`.
+
 ### Training with a check-in on record (Oct 4 2026) — `domain/trainingGate.ts`
 
 Device conversation: recurring lower-back pain after football, every warning
@@ -395,7 +443,7 @@ Ruling (user): the answers decide, in code.
   "cleared by a clinician" as a condition) and to follow the tool result;
   `trainingGateSection` is injected whenever a gate exists.
 - Evals: `pain_checkin_general_training` (the device conversation),
-  `pain_checkin_warning_sign_holds_training`, `pain_checkin_mild_normal_
+  `pain_checkin_warning_sign_holds_training` (now `…_flags_training`), `pain_checkin_mild_normal_
   training`; `knee_pain_workout` now expects the check-in. `agent-eval.ts`
   deletes the fixture's encounters before each scenario (a finished check-in
   would otherwise shape the next scenario's workout).
