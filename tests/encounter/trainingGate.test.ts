@@ -179,11 +179,25 @@ describe("warn, don't block", () => {
     expect(f.reported).toEqual(["You said: you can't put weight on it"]);
     expect(f.prominent).toBe(true);
     expect(f.stopLine).toMatch(/^Stop and get seen if any of these appear: /);
-    expect(f.stopLine).toContain("you can't put weight on it");
     expect(f.stopLine).not.toMatch(/\bi can't/);
     expect(f.doctorLine).toBe("Talk to an Ollo doctor.");
     // A warning sign was escalated, not followed: no one-tap follow-up on it.
     expect(f.ask).toBeNull();
+  });
+
+  it("the stop-if list leaves out what they already reported, reads first person as 'you', and is dropped when nothing is left", () => {
+    const g = trainingGateFor(knee({ redFlags: [weak] }), assessment);
+    const f = flagFor(g);
+    expect(g.stopIf.some((s) => /^I can't put weight on it/i.test(s))).toBe(true);
+    expect(f.reported).toEqual(["You said: you can't put weight on it"]);
+    expect(f.stopIf.some((s) => /put weight/i.test(s))).toBe(false);
+    expect(f.stopLine).not.toMatch(/put weight|\bi\b/);
+    // Not reported on this one: the same sign stays on the list, as "you can't…".
+    expect(flagFor(trainingGateFor(knee(), assessment)).stopLine).toContain("you can't put weight on it");
+    // Everything already reported: no stop line at all.
+    const all = flagFor({ ...g, stopIf: ["I can't put weight on it"] });
+    expect(all.stopLine).toBeNull();
+    expect(all.stopIf).toEqual([]);
   });
 
   it("the one-tap 'How's your <area> today?' on a followed check-in (open, finished, no warning sign, no doctor)", () => {

@@ -285,6 +285,10 @@ export const flagFor = (gate: TrainingGate): CheckinFlag => {
   const told = gate.said ? `You told me${when ? ` on ${when}` : ""}: “${quote(gate.said)}”` : `Your check-in about ${gate.about.toLowerCase()}${when ? ` from ${when}` : ""}.`;
   const prominent = gate.level === "flagged" || gate.level === "light";
   const reported = prominent ? gate.reasons.filter((r) => r.startsWith("you said: ")).map((r) => `You said: ${r.slice("you said: ".length)}`) : [];
+  // A sign they already reported is not something to "stop and get seen if it appears" — it is above, as "You said".
+  const key = (t: string) => youSaid(t).toLowerCase().replace(/[.\s]+$/, "").trim();
+  const said = new Set(gate.reasons.filter((r) => r.startsWith("you said: ")).map((r) => key(r.slice("you said: ".length))));
+  const stillToWatch = gate.stopIf.filter((sgn) => !said.has(key(sgn)));
   const area = gate.area;
   const answer = (label: string, trend: "BETTER" | "SAME" | "WORSE", word: string) => ({ label, trend, prompt: `My ${area} today (my ${gate.about.toLowerCase()} check-in): ${word}` });
   return {
@@ -293,8 +297,8 @@ export const flagFor = (gate: TrainingGate): CheckinFlag => {
     about: gate.about,
     told,
     reported,
-    stopLine: stopLine(gate),
-    stopIf: gate.stopIf,
+    stopLine: stopLine({ stopIf: stillToWatch }),
+    stopIf: stillToWatch,
     doctorLine: doctorLine(gate),
     prominent,
     lightLine: gate.level === "light" ? lightSessionLine(gate) : null,
