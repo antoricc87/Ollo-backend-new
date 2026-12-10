@@ -1,3 +1,4 @@
+import { CarePlanService } from "../../careplan/carePlan.service";
 import { z } from "zod";
 import prisma from "../../../utility/prismaClient";
 import { withTheirWords } from "./registry";
@@ -50,6 +51,8 @@ export const nutritionContext = async (patientId: string, subjectId: string) => 
     avoid: n?.foodsToAvoid ?? [],
     increase: n?.foodsToIncrease ?? [],
     conditions: summary?.conditions.map((c) => c.condition.name) ?? [],
+    // Their doctor's nutrition advice from a recent visit (Dec 10 2026) — the account holder's own only.
+    doctorAdvice: subjectId === patientId ? (await CarePlanService.advice(patientId)).nutrition : [],
   };
 };
 
@@ -202,7 +205,7 @@ export const generateMealPlan = defineTool({
     const generate = (revision?: { previous: Plan; issues: string[] }, last = false) => getLLM().json<Plan>({
       task: "design",
       ...(last ? { accept: (p: Plan) => { const left = checkMealPlan(p.days, planTargets, context.foodAllergies, slots); return left.length ? left.join("; ") : true; } } : {}),
-      system: `You are a registered-dietitian-style meal planner. Produce realistic, repeatable meals with explicit portions in grams. Every day's totals MUST land inside the daily calorie and macro ranges when given — use perMealGuide as the size of each meal (a weight-loss day is still ~1,500 kcal, not 800) and put a real protein portion (120–180 g meat/fish, 200 g Greek yogurt, 3 eggs, 150 g tofu…) in every main meal. Count calories per meal honestly from the portions (protein 4 kcal/g, carbs 4, fat 9). Respect watch-outs (keep flagged nutrients low), allergies (never include, in any form), intolerances, dislikes and stated preferences. Vary meals across days. No supplements, no medical claims.${
+      system: `You are a registered-dietitian-style meal planner. Produce realistic, repeatable meals with explicit portions in grams. Every day's totals MUST land inside the daily calorie and macro ranges when given — use perMealGuide as the size of each meal (a weight-loss day is still ~1,500 kcal, not 800) and put a real protein portion (120–180 g meat/fish, 200 g Greek yogurt, 3 eggs, 150 g tofu…) in every main meal. Count calories per meal honestly from the portions (protein 4 kcal/g, carbs 4, fat 9). Follow context.doctorAdvice (their own doctor's instructions from a recent visit) in every day and name it once in notes. Respect watch-outs (keep flagged nutrients low), allergies (never include, in any form), intolerances, dislikes and stated preferences. Vary meals across days. No supplements, no medical claims.${
         coverage
           ? ` This plan covers ONLY ${slots.map((t) => t.toLowerCase()).join(" and ")}: each day has exactly one meal per covered slot and nothing else. The targets you are given are already that share of the day — size each meal with perMealGuide.perSlot as a normal ${slots.map((t) => t.toLowerCase()).join(" / ")}, never as a whole day's food.`
           : ""

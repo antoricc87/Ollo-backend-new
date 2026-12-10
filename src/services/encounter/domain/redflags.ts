@@ -1,5 +1,6 @@
 import { detectRedFlag } from "../../agent/safety/redFlags";
 import { slug } from "./protocols";
+import { matchWarningSigns } from "../../careplan/carePlan.domain";
 import { EncounterState, PanelSource, RedFlagLevel, TrippedFlag } from "./types";
 
 /**
@@ -279,3 +280,24 @@ export const evaluate = (state: EncounterState, newText?: string): TrippedFlag[]
 
 export const highestLevel = (flags: TrippedFlag[]): RedFlagLevel | null =>
   flags.some((f) => f.level === "EMERGENCY") ? "EMERGENCY" : flags.length ? "SEEK_CARE_NOW" : null;
+
+/**
+ * THE DOCTOR'S OWN WARNING SIGNS (Dec 10 2026). A check-in whose words match a
+ * warning sign the patient's Ollo doctor gave them at a recent visit trips a
+ * SEEK_CARE_NOW flag — the same one-way pass: it can only add. Deterministic
+ * (carePlan.domain matchWarningSigns); `matched` stays empty so patient copy
+ * never quotes the doctor's line back as "you said".
+ */
+export const doctorSignFlags = (text: string | null | undefined, signs: { text: string; itemId: string; from: string }[], year = new Date().getUTCFullYear()): TrippedFlag[] =>
+  text && signs.length
+    ? (matchWarningSigns(text, signs) as typeof signs).map((sgn) => ({
+        ruleId: `careplan.${sgn.itemId}`,
+        level: "SEEK_CARE_NOW" as RedFlagLevel,
+        criterion: `Matches a warning sign ${sgn.from} gave the patient at a recent visit: "${sgn.text}"`,
+        source: { org: `${sgn.from} — the patient's care plan`, year, url: "" },
+        matched: [],
+      }))
+    : [];
+
+/** Adds flags not already present (by rule id). Never removes one. */
+export const withFlags = (flags: TrippedFlag[], extra: TrippedFlag[]): TrippedFlag[] => [...flags, ...extra.filter((f) => !flags.some((x) => x.ruleId === f.ruleId))];

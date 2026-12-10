@@ -7,7 +7,8 @@ import { regionFromTimeZone } from "../../agent/safety/policy";
 import { classify, DIAGNOSIS_DECLINE, PROMPT_VERSION as CLASSIFY_VERSION } from "../llm/classify";
 import { fillSlot, sanitize, PROMPT_VERSION as SLOTFILL_VERSION } from "../llm/slotFill";
 import { escalationFor, NEUTRAL_CLOSE } from "../domain/escalation";
-import { reportedLines, withMatches } from "../domain/redflags";
+import { doctorSignFlags, reportedLines, withFlags, withMatches } from "../domain/redflags";
+import { CarePlanService } from "../../careplan/carePlan.service";
 import { ownDataBlocks } from "../domain/context";
 import { closeUnfollowed, closeVerdict, CheckinOutcome, followUpAck, followUpAsk, followUpFor, FollowUp, FOLLOW_UP_CHOICES, FOLLOW_UP_WINDOW_DAYS, CheckInRecord, nextFollowUpDay, nextAskDay } from "../domain/followUp";
 import type { CheckinRow, DoctorLink } from "../../signals/domain/view";
@@ -207,6 +208,22 @@ const doctorLinks = async (encounterIds: string[]): Promise<Map<string, DoctorLi
   return out;
 };
 
+
+/** The doctor's warning signs from recent visits (Dec 10 2026), raise-only; a load failure never blocks a check-in. */
+const withDoctorSigns = async (patientId: string, state: EncounterState, protocol: Protocol, text?: string | null): Promise<EncounterState> => {
+  if (!text?.trim()) return state;
+  const signs = await CarePlanService.advice(patientId)
+    .then((a) => a.warningSigns)
+    .catch((e) => {
+      console.warn("[checkin] doctor warning signs unavailable", (e as Error)?.message);
+      return [] as { text: string; itemId: string; from: string }[];
+    });
+  const extra = doctorSignFlags(text, signs);
+  if (!extra.length) return state;
+  const next = { ...state, redFlags: withFlags(state.redFlags, extra) };
+  return { ...next, phase: nextStep(next, protocol).phase };
+};
+
 class EncounterService {
   /** Opens a check-in from the patient's own words. The text prescan runs before any question. */
   /**
@@ -236,7 +253,8 @@ class EncounterService {
     // general_unwell is a catch-all, not a complaint — two of those may well be different things.
     const existing = !opts.newEpisode && protocol.key !== "general_unwell" ? await this.existingFor(patientId, protocol.key) : null;
     if (existing) return { existing };
-    const state = open(emptyState(protocol.key, complaintText.trim(), protocol.version), protocol);
+    const opened = open(emptyState(protocol.key, complaintText.trim(), protocol.version), protocol);
+    const state = await withDoctorSigns(patientId, opened, protocol, complaintText);
 
     const row = await prisma.encounter.create({
       data: {
@@ -444,7 +462,7 @@ class EncounterService {
     }
 
     const before = state.redFlags.length;
-    const next = applyAnswer(state, protocol, slotKey, resolved, text);
+    const next = await withDoctorSigns(patientId, applyAnswer(state, protocol, slotKey, resolved, text), protocol, text);
     await persist(id, next);
     await logEvent(id, "answer", { slotKey, value: resolved, ...(ownWords ? { ownWords: true } : {}) }, slotKey, undefined, usedModel ? SLOTFILL_VERSION : undefined);
     if (next.redFlags.length > before) await logEvent(id, "red_flag", { flags: next.redFlags.slice(before) });

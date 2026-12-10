@@ -9,6 +9,7 @@ import { ConsultRecordService } from "../seam/phase1/consultRecord.model";
 import { ActiveCareService } from "../seam/phase1/activeCare.model";
 import prisma from "../../utility/prismaClient";
 import { parseDoc, renderPdf } from "./visitDocuments";
+import { CarePlanError, CarePlanService } from "../careplan/carePlan.service";
 
 /**
  * Patient consult requests (Phase 1) — patient token; identity ONLY from
@@ -23,7 +24,7 @@ const handler =
       if (data === null) return res.status(404).json(Util.error({}, "Consult not found"));
       return res.status(200).json(Util.success(data, okMsg));
     } catch (e) {
-      if (e instanceof ConsultError) return res.status(e.status).json(Util.error({}, e.message));
+      if (e instanceof ConsultError || e instanceof CarePlanError) return res.status(e.status).json(Util.error({}, e.message));
       console.error(`consults: ${name} failed`, e);
       return res.status(500).json(Util.error({}, `Could not ${name}`));
     }
@@ -55,6 +56,13 @@ export default class Routes {
     this.app.get("/api/consults/active", verifyToken, handler("load your active care", (p) => ActiveCareService.forPatient(p), "Active care fetched"));
     this.app.get("/api/consults", verifyToken, handler("list consults", (p) => PatientConsultService.list(p), "Consults fetched"));
     this.app.get("/api/consults/:id", verifyToken, handler("fetch the consult", (p, req) => PatientConsultService.get(p, String(req.params.id)), "Consult fetched"));
+    // The visit's next steps (Dec 10 2026): recommendations; nothing is applied until the patient confirms one here.
+    this.app.get("/api/consults/:id/next-steps", verifyToken, handler("load your next steps", (p, req) => CarePlanService.list(p, String(req.params.id)), "Next steps fetched"));
+    this.app.post("/api/consults/:id/next-steps/:itemId/done", verifyToken, handler("save that step", (p, req) => {
+      const bookedOn = typeof req.body?.bookedOn === "string" && req.body.bookedOn.trim() ? req.body.bookedOn.trim() : null;
+      return CarePlanService.act(p, String(req.params.id), String(req.params.itemId), "done", { bookedOn });
+    }, "Step saved"));
+    this.app.post("/api/consults/:id/next-steps/:itemId/dismiss", verifyToken, handler("save that step", (p, req) => CarePlanService.act(p, String(req.params.id), String(req.params.itemId), "dismiss"), "Step saved"));
     // The consult's conversation with the doctor who picked it up (not Ollie, not the care-team chat).
     this.app.get("/api/consults/:id/messages", verifyToken, handler("fetch the conversation", (p, req) => ConsultThreadService.patientThread(p, String(req.params.id)), "Messages fetched"));
     this.app.post("/api/consults/:id/messages", verifyToken, async (req: any, res: Response) => {

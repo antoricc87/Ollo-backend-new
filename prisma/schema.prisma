@@ -187,6 +187,7 @@ model Patient {
   /// US state of residence, 2-letter uppercase code (Phase 1 consults: licence routing). Null = unknown.
   state                String?
   consults             ConsultRequest[]
+  carePlanActions      CarePlanAction[]
 }
 
 model DexcomToken {
@@ -2115,8 +2116,8 @@ model ConsultMessage {
   callId     String?
   systemKind String?
 
-  @@index([consultId, createdAt])
   @@unique([callId, systemKind])
+  @@index([consultId, createdAt])
 }
 
 /// The finished visit as the patient sees it (Phase 1, Dec 8 2026): published by
@@ -2124,10 +2125,40 @@ model ConsultMessage {
 /// republished when an addendum or a letter is added after. The patient reads
 /// it in the app and downloads its documents as PDFs. Diagnoses, SOAP note,
 /// after-visit summary and referral letters are the clinician's signed text.
+enum CarePlanActionStatus {
+  SUGGESTED
+  DONE
+  DISMISSED
+}
+
+/// The patient's answer to one care-plan item (Dec 10 2026): SUGGESTED until they confirm (DONE) or say not now
+/// (DISMISSED). One row per record item and patient; `data` holds what confirming set (e.g. {dueOn} for a follow-up,
+/// {bookedOn} for a referral). Created on first read. Always queried with the patient's id.
+model CarePlanAction {
+  id          String               @id @default(uuid())
+  patientId   String
+  patient     Patient              @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  recordId    String
+  record      ConsultRecord        @relation(fields: [recordId], references: [id], onDelete: Cascade)
+  consultId   String
+  /// The care-plan item id, or `dx-<n>` for a diagnosis ("add to your conditions").
+  itemId      String
+  type        String
+  status      CarePlanActionStatus @default(SUGGESTED)
+  data        Json?
+  doneAt      DateTime?
+  dismissedAt DateTime?
+  createdAt   DateTime             @default(now())
+  updatedAt   DateTime             @updatedAt
+
+  @@unique([recordId, itemId])
+  @@index([patientId, status])
+}
+
 model ConsultRecord {
-  id                String         @id @default(uuid())
-  consultId         String         @unique
-  consult           ConsultRequest @relation(fields: [consultId], references: [id], onDelete: Cascade)
+  id                String           @id @default(uuid())
+  consultId         String           @unique
+  consult           ConsultRequest   @relation(fields: [consultId], references: [id], onDelete: Cascade)
   /// The clinician service's visit id (opaque here).
   visitExternalId   String
   clinicianId       String
@@ -2140,42 +2171,45 @@ model ConsultRecord {
   /// The signed SOAP note, with any addenda appended.
   soapNote          String
   /// [{specialty, reason, body}]
-  referrals         Json           @default("[]")
-  version           Int            @default(1)
+  referrals         Json             @default("[]")
+  version           Int              @default(1)
   /// When the patient first opened it (Dec 9 2026) — the dashboard's "Your visit summary is ready" row stops then.
   patientViewedAt   DateTime?
-  createdAt         DateTime       @default(now())
-  updatedAt         DateTime       @updatedAt
+  /// The doctor-accepted care plan (Dec 10 2026): [{id, type, …fields}] (careplan/carePlan.domain.ts). Shown as recommendations; nothing is applied without the patient's confirmation (CarePlanAction).
+  carePlan          Json             @default("[]")
+  actions           CarePlanAction[]
+  createdAt         DateTime         @default(now())
+  updatedAt         DateTime         @updatedAt
 }
 
 /// A video call inside a consult. Only the claiming clinician starts or ends
 /// it; the patient joins. The provider room is private, named without any
 /// patient detail, and expires; nothing of the media is stored here.
 model ConsultCall {
-  id          String         @id @default(uuid())
-  consultId   String
-  consult     ConsultRequest @relation(fields: [consultId], references: [id], onDelete: Cascade)
+  id               String         @id @default(uuid())
+  consultId        String
+  consult          ConsultRequest @relation(fields: [consultId], references: [id], onDelete: Cascade)
   /// Provider room name (random, no PHI) and its URL.
-  roomName    String         @unique
-  roomUrl     String
-  state       CallState      @default(RINGING)
-  startedById String
-  createdAt   DateTime       @default(now())
+  roomName         String         @unique
+  roomUrl          String
+  state            CallState      @default(RINGING)
+  startedById      String
+  createdAt        DateTime       @default(now())
   /// When the patient first joined (RINGING → ACTIVE).
-  answeredAt  DateTime?
-  endedAt     DateTime?
+  answeredAt       DateTime?
+  endedAt          DateTime?
   /// Why it ended (Dec 9 2026): missed (nobody joined within 2 minutes, or the doctor hung up before anyone did) · ended (answered, then hung up) · expired (room ran out). null while live.
-  endReason   String?
-  expiresAt   DateTime
+  endReason        String?
+  expiresAt        DateTime
   /// Daily's room id (transcripts are listed by it).
-  roomId      String?
+  roomId           String?
   /// Started with call transcription on (test mode: CALL_TRANSCRIPTION=1). Both screens say so.
-  transcribed Boolean        @default(false)
+  transcribed      Boolean        @default(false)
   /// The call's transcript, "[mm:ss] Speaker: text" lines, fetched once from Daily (whose copy is then deleted).
-  transcript  String?
+  transcript       String?
   /// null = not fetched yet · ready · empty (no speech) · error
   transcriptStatus String?
-  transcriptAt DateTime?
+  transcriptAt     DateTime?
 
   @@index([consultId, createdAt])
 }

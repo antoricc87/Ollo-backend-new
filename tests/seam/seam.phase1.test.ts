@@ -7,6 +7,7 @@ const mockPrisma: any = {
   seamEvent: { create: jest.fn(), findMany: jest.fn() },
   consultMessage: { findFirst: jest.fn(), create: jest.fn() },
   clinician: { findUnique: jest.fn() },
+  carePlanAction: { findMany: jest.fn() },
   $executeRaw: jest.fn(),
 };
 mockPrisma.$transaction = jest.fn((fn: any) => fn(mockPrisma));
@@ -32,6 +33,7 @@ beforeEach(() => {
   mockPrisma.$transaction.mockImplementation((fn: any) => fn(mockPrisma));
   mockPrisma.clinician.findUnique.mockResolvedValue({ firstName: "Giulia", lastName: "Rossi" });
   mockPrisma.consultMessage.findFirst.mockResolvedValue(null);
+  mockPrisma.carePlanAction.findMany.mockResolvedValue([]);
   mockPrisma.consultMessage.create.mockImplementation(async ({ data }: any) => ({ id: "m-sys", readAt: null, createdAt: new Date("2026-12-09T12:00:00Z"), ...data }));
 });
 
@@ -225,6 +227,22 @@ describe("creation from a check-in", () => {
     expect(mockPrisma.seamEvent.create).toHaveBeenCalledWith({
       data: { type: "consult.requested", data: { consultId: "c-new", patientId: "p-1", encounterId: "e-1", urgency: "URGENT", preferredClinicianExternalId: "ext-9", patientState: "NJ" } },
     });
+  });
+
+  it("after the doctor's follow-up (asked < 14 days ago) the request goes back to that visit's doctor, not the PRIMARY", async () => {
+    mockPrisma.encounter.findUnique.mockResolvedValueOnce(enc());
+    mockPrisma.encounterEvent.findFirst.mockResolvedValue(null);
+    mockPrisma.consultRequest.findFirst.mockResolvedValueOnce(null);
+    mockPrisma.carePlanAction.findMany.mockResolvedValueOnce([
+      { data: { askedAt: new Date(Date.now() - 86_400_000).toISOString() }, record: { consult: { claimedBy: { id: "cl-7", externalId: "ext-7", isActive: true } } } },
+    ]);
+    mockPrisma.patient.findUnique.mockResolvedValueOnce({ state: null });
+    mockPrisma.consultRequest.create.mockResolvedValueOnce({ id: "c-7" });
+    await requestConsultForEncounter("e-1");
+    expect(mockPrisma.carePlanAction.findMany.mock.calls[0][0].where).toEqual({ patientId: "p-1", type: "FOLLOW_UP", status: "DONE" });
+    expect(mockPrisma.careTeamMember.findFirst).not.toHaveBeenCalled();
+    expect(mockPrisma.consultRequest.create.mock.calls[0][0].data.preferredClinicianId).toBe("cl-7");
+    expect(mockPrisma.seamEvent.create.mock.calls[0][0].data.data.preferredClinicianExternalId).toBe("ext-7");
   });
 
   it("same-day advice Ollie gave (advised_same_day, no criterion, no assessment) makes it URGENT", async () => {

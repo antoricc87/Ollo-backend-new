@@ -13,6 +13,7 @@ import type { ConsultRecord } from "@prisma/client";
 import prisma from "../../../utility/prismaClient";
 import { sendNow } from "../../notifications/notifications.service";
 import { ConsultError } from "./consult.model";
+import { CarePlanItem, itemsOf } from "../../careplan/carePlan.domain";
 
 export type Diagnosis = { text: string; code: string | null; primary: boolean };
 export type Referral = { specialty: string; reason: string; body: string };
@@ -25,6 +26,8 @@ export type RecordInput = {
   afterVisitSummary: string;
   soapNote: string;
   referrals: Referral[];
+  /** Doctor-accepted next steps (Dec 10 2026); older senders omit it. */
+  carePlan?: CarePlanItem[];
 };
 
 export type RecordWire = {
@@ -37,6 +40,7 @@ export type RecordWire = {
   afterVisitSummary: string;
   soapNote: string;
   referrals: Referral[];
+  carePlan: CarePlanItem[];
 };
 
 /** A record can be written once the doctor holds the consult, and after it is done (addenda). */
@@ -52,6 +56,7 @@ const toWire = (r: ConsultRecord): RecordWire => ({
   afterVisitSummary: r.afterVisitSummary,
   soapNote: r.soapNote,
   referrals: (r.referrals as unknown as Referral[]) ?? [],
+  carePlan: itemsOf(r.carePlan),
 });
 
 const push = async (input: Parameters<typeof sendNow>[0]) => {
@@ -78,6 +83,8 @@ export class ConsultRecordService {
       afterVisitSummary: input.afterVisitSummary,
       soapNote: input.soapNote,
       referrals: input.referrals as any,
+      // A republish replaces the plan; the patient's answers (CarePlanAction) stay keyed by item id.
+      carePlan: (input.carePlan ?? []) as any,
     };
     const existing = await prisma.consultRecord.findUnique({ where: { consultId }, select: { id: true } });
     const row = existing

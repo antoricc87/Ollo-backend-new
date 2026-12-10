@@ -216,6 +216,26 @@ const closeCheckinSeen = async (consultId: string) => {
 type FlagRow = { level?: string };
 
 /**
+ * "Not better" after the doctor's follow-up (Dec 10 2026): the doctor who saw
+ * them. A FOLLOW_UP the patient confirmed and Ollie asked in the last 14 days
+ * → that visit's claimer, when still active. Patient-scoped.
+ */
+export const preferredFromFollowUp = async (tx: Prisma.TransactionClient, patientId: string, now = new Date()) => {
+  const rows = await tx.carePlanAction.findMany({
+    where: { patientId, type: "FOLLOW_UP", status: "DONE" },
+    orderBy: { updatedAt: "desc" },
+    take: 10,
+    select: { data: true, record: { select: { consult: { select: { claimedBy: { select: { id: true, externalId: true, isActive: true } } } } } } },
+  });
+  for (const r of rows) {
+    const askedAt = (r.data as { askedAt?: string } | null)?.askedAt;
+    const doc = r.record.consult.claimedBy;
+    if (askedAt && now.getTime() - new Date(askedAt).getTime() < 14 * 86_400_000 && doc?.isActive) return { id: doc.id, externalId: doc.externalId };
+  }
+  return null;
+};
+
+/**
  * CREATION rule: when a check-in's route becomes OLLO_DOCTOR, open ONE consult
  * unless one is already open for it. URGENT on a SEEK_CARE_NOW warning sign, an
  * assessed next step of SEE_SOMEONE_TODAY, or same-day advice Ollie gave
@@ -241,10 +261,14 @@ export const requestConsultForEncounter = async (encounterId: string): Promise<C
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`consult:${encounterId}`}))`;
       const open = await tx.consultRequest.findFirst({ where: { encounterId, status: { in: OPEN_STATUSES } }, select: { id: true } });
       if (open) return null;
-      const primary = await tx.careTeamMember.findFirst({
-        where: { patientId: e.patientId, role: "PRIMARY", ...activeGrant(), clinician: { isActive: true } },
-        select: { clinician: { select: { id: true, externalId: true } } },
-      });
+      // A doctor's follow-up asked in the last 14 days points back at that visit's doctor (Dec 10 2026), else the PRIMARY.
+      const sameDoctor = await preferredFromFollowUp(tx, e.patientId);
+      const primary = sameDoctor
+        ? { clinician: sameDoctor }
+        : await tx.careTeamMember.findFirst({
+            where: { patientId: e.patientId, role: "PRIMARY", ...activeGrant(), clinician: { isActive: true } },
+            select: { clinician: { select: { id: true, externalId: true } } },
+          });
       const patient = await tx.patient.findUnique({ where: { id: e.patientId }, select: { state: true } });
       const c = await tx.consultRequest.create({
         data: { patientId: e.patientId, encounterId, urgency, preferredClinicianId: primary?.clinician.id ?? null },

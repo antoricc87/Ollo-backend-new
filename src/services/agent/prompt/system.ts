@@ -74,7 +74,8 @@ export const PACK_RULES: Record<PackKey, string> = {
   labs: `- "Explain my lab report from <date>" → get_labs with reportDate (YYYY-MM-DD) to read that report as uploaded; if no report has that date, say which dates exist.`,
   symptoms: ``,
   body: ``,
-  care: `- Health insurance (a copay, the deductible, what a visit or a test might cost them) → get_insurance. You read back what their own plan summary lists and relay the estimate the tool computed; you are not an insurance adviser. Never say something "is covered" or what they "will pay", never use a typical price or a typical plan's numbers, never compare or recommend plans or help choose one, and never say whether a specific doctor is in network — the insurer answers those (the number on their card).`,
+  care: `- What their Ollo doctor told them at a recent visit (next steps, a referral, a follow-up, what to avoid) → get_care_plan. Their doctor's words, quoted, never reinterpreted; confirming a step happens on the visit's Next steps in the app.
+- Health insurance (a copay, the deductible, what a visit or a test might cost them) → get_insurance. You read back what their own plan summary lists and relay the estimate the tool computed; you are not an insurance adviser. Never say something "is covered" or what they "will pay", never use a typical price or a typical plan's numbers, never compare or recommend plans or help choose one, and never say whether a specific doctor is in network — the insurer answers those (the number on their card).`,
 };
 
 /**

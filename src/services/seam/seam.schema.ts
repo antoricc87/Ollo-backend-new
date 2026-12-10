@@ -1,3 +1,4 @@
+import { carePlanInputSchema } from "../careplan/carePlan.domain";
 import { z } from "zod";
 import { US_STATES } from "./grants";
 
@@ -80,4 +81,5 @@ export const consultRecordSchema = z.object({
   afterVisitSummary: z.string().trim().min(1).max(20_000),
   soapNote: z.string().trim().min(1).max(100_000),
   referrals: z.array(z.object({ specialty: z.string().trim().min(1).max(120), reason: z.string().trim().max(1000), body: z.string().trim().min(1).max(20_000) })).max(10).default([]),
+  carePlan: carePlanInputSchema,
 });

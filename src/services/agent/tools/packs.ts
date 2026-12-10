@@ -47,8 +47,8 @@ export const PACKS: Record<PackKey, { title: string; covers: string; tools: stri
   },
   care: {
     title: "Care team and insurance",
-    covers: "messaging the clinician, booking a visit, the care team, insurance and costs",
-    tools: ["get_care_team", "message_care_team", "book_appointment", "get_insurance"],
+    covers: "messaging the clinician, booking a visit, the care team, what their doctor told them at a visit (next steps, referrals, follow-ups), insurance and costs",
+    tools: ["get_care_team", "message_care_team", "book_appointment", "get_insurance", "get_care_plan"],
   },
 };
 

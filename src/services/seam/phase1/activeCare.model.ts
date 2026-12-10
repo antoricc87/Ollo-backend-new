@@ -2,6 +2,7 @@ import type { CallState, ConsultStatus, ConsultUrgency, EncounterRoute, Prisma }
 import prisma from "../../../utility/prismaClient";
 import { resolveProtocol } from "../../encounter/domain/protocols";
 import { OPEN_STATUSES } from "./consult.model";
+import { CarePlanService } from "../../careplan/carePlan.service";
 
 /**
  * ACTIVE CARE (Dec 9 2026) — everything open between the patient and a doctor,
@@ -19,6 +20,9 @@ import { OPEN_STATUSES } from "./consult.model";
  *               (that keeps its own script) and not when they chose their own
  *               doctor
  *   summary   — a finished visit whose summary they haven't opened, 7 days
+ *   next_steps — a finished visit (90 days) whose care-plan steps they have not
+ *               answered yet: "N next steps from Dr. X" (Dec 10 2026); not shown
+ *               while the same visit's summary row is up
  * `encounterIds` = the check-ins these items cover, so the check-in row skips them.
  */
 const RING_FRESH_MS = 2 * 60_000;
@@ -29,7 +33,8 @@ export type ActiveItem =
   | { kind: "call"; consultId: string; callId: string; state: "RINGING" | "ACTIVE"; clinicianName: string | null; about: string | null; unread: number }
   | { kind: "consult"; consultId: string; status: "WAITING" | "CLAIMED" | "IN_VISIT"; urgent: boolean; clinicianName: string | null; about: string | null; unread: number }
   | { kind: "same_day"; encounterId: string; signalKey: string; about: string; since: string }
-  | { kind: "summary"; consultId: string; clinicianName: string | null; about: string | null; signedAt: string };
+  | { kind: "summary"; consultId: string; clinicianName: string | null; about: string | null; signedAt: string }
+  | { kind: "next_steps"; consultId: string; from: string; pending: number; signedAt: string };
 
 export type ActiveCare = { items: ActiveItem[]; encounterIds: string[]; unread: number };
 
@@ -76,10 +81,12 @@ export const advisedSameDay = (e: EncounterRow) => {
   return flags.some((f) => f.level === "SEEK_CARE_NOW") || next === "SEE_SOMEONE_TODAY" || e.events.some((x) => x.kind === "advised_same_day");
 };
 
-const RANK = { call: 0, unread: 1, same_day: 2, IN_VISIT: 3, CLAIMED: 4, WAITING: 5, summary: 6 } as const;
+const RANK = { call: 0, unread: 1, same_day: 2, IN_VISIT: 3, CLAIMED: 4, WAITING: 5, summary: 6, next_steps: 7 } as const;
+
+export type PendingSteps = { consultId: string; from: string; signedAt: Date; pending: number };
 
 /** Pure: rows → the strip. Exported for tests. */
-export const buildActiveCare = (consults: ConsultRow[], encounters: EncounterRow[], now: Date = new Date()): ActiveCare => {
+export const buildActiveCare = (consults: ConsultRow[], encounters: EncounterRow[], now: Date = new Date(), nextSteps: PendingSteps[] = []): ActiveCare => {
   const ranked: { rank: number; urgent: boolean; at: number; item: ActiveItem; encounterId: string | null }[] = [];
   for (const c of consults) {
     const about = aboutOf(c.encounter);
@@ -101,6 +108,11 @@ export const buildActiveCare = (consults: ConsultRow[], encounters: EncounterRow
     if (now.getTime() - e.createdAt.getTime() >= SAME_DAY_HOURS * 3_600_000 || !advisedSameDay(e)) continue;
     ranked.push({ rank: RANK.same_day, urgent: true, at: +e.createdAt, encounterId: e.id, item: { kind: "same_day", encounterId: e.id, signalKey: `checkin:${e.id}`, about: aboutOf(e) ?? "Your check-in", since: e.createdAt.toISOString() } });
   }
+  const summaries = new Set(ranked.filter((r) => r.item.kind === "summary").map((r) => (r.item as { consultId: string }).consultId));
+  for (const n of nextSteps) {
+    if (n.pending <= 0 || summaries.has(n.consultId)) continue;
+    ranked.push({ rank: RANK.next_steps, urgent: false, at: +n.signedAt, encounterId: null, item: { kind: "next_steps", consultId: n.consultId, from: n.from, pending: n.pending, signedAt: n.signedAt.toISOString() } });
+  }
   ranked.sort((a, b) => a.rank - b.rank || Number(b.urgent) - Number(a.urgent) || b.at - a.at);
   return {
     items: ranked.map((r) => r.item),
@@ -112,7 +124,7 @@ export const buildActiveCare = (consults: ConsultRow[], encounters: EncounterRow
 export class ActiveCareService {
   static async forPatient(patientId: string, now: Date = new Date()): Promise<ActiveCare> {
     const summarySince = new Date(now.getTime() - SUMMARY_DAYS * 86_400_000);
-    const [consults, encounters] = await Promise.all([
+    const [consults, encounters, nextSteps] = await Promise.all([
       prisma.consultRequest.findMany({
         where: { patientId, OR: [{ status: { in: OPEN_STATUSES } }, { status: "DONE", record: { is: { patientViewedAt: null, signedAt: { gte: summarySince } } } }] },
         orderBy: { createdAt: "desc" },
@@ -150,7 +162,11 @@ export class ActiveCareService {
           events: { where: { kind: { in: ["assessment", "advised_same_day"] } }, orderBy: { seq: "desc" }, select: { kind: true, payload: true } },
         },
       }),
+      CarePlanService.pendingByVisit(patientId, now).catch((e) => {
+        console.warn("[active care] next steps unavailable", (e as Error)?.message);
+        return [] as PendingSteps[];
+      }),
     ]);
-    return buildActiveCare(consults, encounters, now);
+    return buildActiveCare(consults, encounters, now, nextSteps);
   }
 }

@@ -6,6 +6,7 @@ import { getPreference, SIGNAL_SCAN_HOUR } from "../agent/proactive/proactive.se
 import { queueNotification } from "../notifications/notifications.service";
 import { SINGLE_LINES } from "../notifications/gate";
 import EncounterService from "./model/encounter.model";
+import { CarePlanService } from "../careplan/carePlan.service";
 
 /**
  * THE MORNING CHECK-IN SWEEP (Nov 16 2026), once a day per patient at the
@@ -52,16 +53,58 @@ export const queueDueFollowUps = async (patientId: string) => {
   return out;
 };
 
-export const runCheckinsFor = async (patientId: string) => {
+/**
+ * THE DOCTOR'S FOLLOW-UP (Dec 10 2026). A FOLLOW_UP step the patient confirmed
+ * ("Ollie will check in on <date>") is asked on its day, in a new Ollie
+ * conversation: a code-built question, and a system note telling Ollie what to
+ * do with the answer — not better or worse → offer a check-in, whose doctor
+ * request goes back to the same doctor (consult.model preferredFor). The patient
+ * confirmed it, so it does not wait on the proactive setting; the push is the
+ * generic follow-up line (no clinical text on a lock screen).
+ */
+export const askCarePlanFollowUps = async (patientId: string, today: string) => {
+  const due = await CarePlanService.dueFollowUps(patientId, today);
+  const out: { actionId: string; threadId: string }[] = [];
+  for (const f of due) {
+    const thread = await threadStore.create(patientId, { source: "PROACTIVE", title: `Checking in after your visit` });
+    await threadStore.append(thread.id, [
+      {
+        role: "SYSTEM",
+        content: `Follow-up ${f.from} asked for at their visit${f.reason ? ` (the doctor's words: "${f.reason}")` : ""}. Ask how things are; nothing else. If they say it is not better or worse, offer to start a check-in (start_checkin) — a doctor request from it goes back to ${f.from}. If it is better, say so warmly in one line. Never advise on treatment or medication.`,
+        meta: { carePlanFollowUp: { consultId: f.consultId, actionId: f.actionId } },
+      },
+      { role: "ASSISTANT", content: `It's the day ${f.from} asked me to check in after your visit. How are things now — better, about the same, or worse?`, meta: { carePlanFollowUp: { consultId: f.consultId, actionId: f.actionId } } },
+    ]);
+    await threadStore.markUnseen(thread.id);
+    await CarePlanService.markAsked(patientId, f.actionId, f.data, thread.id);
+    await queueNotification({
+      userId: patientId,
+      kind: "checkin_followup",
+      title: "Ollie",
+      body: SINGLE_LINES.checkin_followup,
+      route: `ollie?threadId=${thread.id}`,
+      threadId: thread.id,
+      dedupeKey: `careplan_followup:${f.actionId}`,
+      mode: "digest",
+    });
+    out.push({ actionId: f.actionId, threadId: thread.id });
+  }
+  return out;
+};
+
+export const runCheckinsFor = async (patientId: string, today?: string) => {
   const closed = await EncounterService.autoCloseFor(patientId);
   const asked = await queueDueFollowUps(patientId);
-  return { closed, asked };
+  const tz = today ? null : safeTz((await prisma.patient.findUnique({ where: { id: patientId }, select: { timeZone: true } }))?.timeZone);
+  const doctorAsked = await askCarePlanFollowUps(patientId, today ?? moment().tz(tz!).format("YYYY-MM-DD"));
+  return { closed, asked: [...asked, ...doctorAsked.map((d) => ({ id: d.actionId, threadId: d.threadId, status: "queued" }))] };
 };
 
 /** Called once per UTC hour by the agent tick: patients whose local clock is at the scan hour. */
 export const runCheckinsDue = async (now = new Date()) => {
   const patients = await prisma.patient.findMany({
-    where: { subAccountOf: null, encounters: { some: { status: { in: ["OPEN", "ABANDONED"] } } } },
+    // Also anyone with a confirmed doctor's follow-up not asked yet (Dec 10 2026).
+    where: { subAccountOf: null, OR: [{ encounters: { some: { status: { in: ["OPEN", "ABANDONED"] } } } }, { carePlanActions: { some: { type: "FOLLOW_UP", status: "DONE" } } }] },
     select: { id: true, timeZone: true },
   });
   let closed = 0;
@@ -69,7 +112,7 @@ export const runCheckinsDue = async (now = new Date()) => {
   for (const p of patients) {
     if (moment(now).tz(safeTz(p.timeZone)).hour() !== SIGNAL_SCAN_HOUR) continue;
     try {
-      const r = await runCheckinsFor(p.id);
+      const r = await runCheckinsFor(p.id, moment(now).tz(safeTz(p.timeZone)).format("YYYY-MM-DD"));
       closed += r.closed.length;
       asked += r.asked.length;
     } catch (e) {

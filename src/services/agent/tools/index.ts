@@ -7,6 +7,7 @@ import { getLabs } from "./labs.tools";
 import { getRecords } from "./records.tools";
 import { getCareTeam, listSubaccounts } from "./care.tools";
 import { getInsurance } from "./insurance.tools";
+import { getCarePlan } from "./careplan.tools";
 import { forgetMemory, recallMemory, remember } from "./memory.tools";
 import { bookAppointment, logMeal, logVital, messageCareTeam } from "./write.tools";
 import { buildGroceryList, generateMealPlan, generateRecipe } from "./generation.tools";
@@ -42,6 +43,7 @@ export const registry = new ToolRegistry().register(
   getRecords,
   getCareTeam,
   getInsurance,
+  getCarePlan,
   listSubaccounts,
   startCheckin,
   recordCheckin,

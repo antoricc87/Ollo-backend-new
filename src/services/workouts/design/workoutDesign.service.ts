@@ -20,6 +20,8 @@ import { SUPPORTING_ONLY, type Muscle, type Pattern } from "../domain/exercise.d
 import { fmtSets } from "../domain/workout.metrics";
 import { FOCUS, PLACE, PlannedSessionInput, ROLES, type ExerciseInput, type PartItem } from "../domain/workout.schema";
 import TrainingProfileService from "../model/training_profile.model";
+import { CarePlanService } from "../../careplan/carePlan.service";
+import { breaksAvoid, enforceAvoid } from "../../careplan/carePlan.domain";
 import WorkoutService from "../model/workouts.model";
 import { generalSessionLine, stopLine, treatmentWording, type TrainingGate } from "../../encounter/domain/trainingGate";
 
@@ -71,6 +73,8 @@ export const buildBrief = async (patientId: string, opts: { today: string; timeZ
     prisma.agentMemory.findMany({ where: { patientId, active: true, category: { in: ["PREFERENCE", "CONSTRAINT", "ROUTINE"] } }, take: 20, select: { content: true, category: true } }),
   ]);
   const weightKg = await WorkoutService.bodyWeightKg(patientId);
+  // The doctor's activity restrictions from a recent visit (Dec 10 2026): HARD limits, enforced in code after design.
+  const restrictions = (await CarePlanService.advice(patientId)).restrictions;
   const age = patient?.dob ? moment().diff(moment(patient.dob), "years") : null;
 
   // The last 4 weeks, completed only — what was trained and when (recovery, continuity, how often). A trainer
@@ -137,6 +141,8 @@ export const buildBrief = async (patientId: string, opts: { today: string; timeZ
     missed: missedRows.map(plannedLine),
     lastLoads,
     remembered: memories.map((m) => `[${m.category.toLowerCase()}] ${m.content}`),
+    /** From their doctor's care plan: never an exercise involving an `avoid` entry while it is in force. */
+    doctorRestrictions: restrictions,
     recovery: opts.client ? { sleepMinutesLastNight: opts.client.sleepMinutesLastNight ?? null, hrvMs: opts.client.hrvMs ?? null, restingHeartRate: opts.client.restingHeartRate ?? null } : null,
   };
 };
@@ -230,6 +236,7 @@ Every session has three parts: warm-up → main workout → cool-down. What goes
 - main workout (\`exercises\`): the day's key lifts or efforts first, while they are fresh, then supporting work, then core where it fits or is asked for (core goes after the heavy lifts unless they say otherwise or it is a core day), an optional short finisher if time and the goal allow. For a heavy first lift, say in its loadNote to ramp up with 2–3 lighter sets.
 - cool-down (\`cooldown\`): 2–4 stretches from the catalog's "cool-down stretches" for what was trained, 30–45 s holds (per side when one-sided), optionally a few easy cardio minutes first.
 Conditioning, endurance and mobility days have the same three parts with their own main workout (intervals, a run, a mobility flow).
+doctorRestrictions are HARD limits from their own doctor's visit: no exercise, drill, stretch or session that involves any \`avoid\` entry (e.g. "running" also rules out sprints and jogging intervals; "jumping" rules out burpees and box jumps). Design around them and say in one plain line of approach what you kept out for it ("Dr. X asked you to avoid running for now, so the conditioning is on the bike").
 A class or a named workout ("GTX", "bootcamp", "HIIT") is the NAME of the session: design it as exercises of that kind, from what they said it is ("a mix of conditioning and strength"), never as one exercise called the class.
 
 Each exercise has a role, and its dose follows its role and the day's focus — never one rep range for the whole session:
@@ -317,6 +324,12 @@ export const checkSession = (s: PlannedSessionInput, ask: DesignAsk, brief: Desi
     if (!s.warmupItems?.length && !(s.warmup ?? []).some((w) => w.trim())) issues.push("no warm-up — add one for today's work");
     if (!s.cooldownItems?.length && !(s.cooldown ?? []).some((w) => w.trim())) issues.push("no cool-down — add easy movement and stretches for what was trained");
   }
+  // The doctor's restrictions: a revision is asked for first; designSession then strips whatever still breaks one.
+  for (const r of brief.doctorRestrictions ?? [])
+    for (const e of [...(s.exercises ?? []), ...(s.warmupItems ?? []), ...(s.cooldownItems ?? [])]) {
+      const hit = breaksAvoid(`${e.name} ${e.exerciseKey ?? ""}`, r.avoid);
+      if (hit) issues.push(`${e.name} involves "${hit}", which their doctor said to avoid — replace it with something that does not`);
+    }
   for (const e of s.exercises ?? []) {
     const def = exerciseByKey(e.exerciseKey);
     const work = (e.sets ?? []).filter((set) => !set.isWarmup);
@@ -529,6 +542,7 @@ export const designSession = async (ask: DesignAsk, brief: DesignBrief, opts: { 
         missed: brief.missed,
         lastLoads: brief.lastLoads,
         remembered: brief.remembered,
+        doctorRestrictions: brief.doctorRestrictions,
         recovery: brief.recovery,
         catalog: catalogForPlanner(),
         ...(revision ? { previous: revision.previous, issues: revision.issues } : {}),
@@ -551,7 +565,13 @@ export const designSession = async (ask: DesignAsk, brief: DesignBrief, opts: { 
       revised = true;
     }
   }
-  return { session, approach: out.approach ?? "", fit: { ok: check.issues.length === 0, issues: check.issues, revised }, assumptions: check.assumptions, model, latencyMs: Date.now() - t0 };
+  // HARD limit (Dec 10 2026): whatever still involves something the doctor said to avoid is taken out, in code.
+  const limited = enforceAvoid(session, brief.doctorRestrictions ?? []);
+  session = limited.session;
+  const restrictionIssues = limited.sessionBreaks ? [`this session's activity involves "${limited.sessionBreaks}", which their doctor said to avoid — choose another activity`] : [];
+  const issues = [...check.issues.filter((i) => !/which their doctor said to avoid/.test(i)), ...restrictionIssues];
+  const assumptions = [...check.assumptions, ...limited.removed.map((r) => `left out ${r.name}: ${r.from} asked you to avoid ${r.because} for now`)];
+  return { session, approach: out.approach ?? "", fit: { ok: issues.length === 0, issues, revised }, assumptions, model, latencyMs: Date.now() - t0 };
 };
 
 /* ---------------------------------- week --------------------------------- */
@@ -760,7 +780,7 @@ export const designWeek = async (ask: WeekAsk, brief: DesignBrief, opts: { model
       ...(opts.model ? { model: opts.model } : {}),
       ...(last ? { accept: (o: WeekOut) => (checkLayout(o).issues.length ? checkLayout(o).issues.join("; ") : true) } : {}),
       system: WEEK_SYSTEM + (ask.caution ? WEEK_CAUTION_RULES : "") + (revision ? "\nYou are REVISING a layout that missed its checks: fix every listed issue (exact session count, one session per day, no consecutive heavy days), keep what was fine." : ""),
-      user: JSON.stringify({ ask: { ...ask, words: ask.words ?? [], mayAsk: !!ask.mayAsk && !revision, dayNames }, today: brief.today, person: brief.person, training: brief.training, plan: brief.plan, recentSessions: brief.recent, remembered: brief.remembered, ...(revision ? { previous: revision.previous, issues: revision.issues } : {}) }),
+      user: JSON.stringify({ ask: { ...ask, words: ask.words ?? [], mayAsk: !!ask.mayAsk && !revision, dayNames }, today: brief.today, person: brief.person, training: brief.training, plan: brief.plan, recentSessions: brief.recent, remembered: brief.remembered, doctorRestrictions: brief.doctorRestrictions, ...(revision ? { previous: revision.previous, issues: revision.issues } : {}) }),
       schema: WEEK_OUT,
       schemaName: "workout_week_design",
     });
