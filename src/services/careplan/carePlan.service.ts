@@ -51,6 +51,12 @@ export const stepItemsOf = (diagnoses: unknown, carePlan: unknown): StepItem[] =
   ...itemsOf(carePlan),
 ];
 
+/** Practice ZIP == the searched one first, then the same 3-digit area, then the rest (stable). Pure. */
+export const byPracticeZip = <T extends { zip: string }>(xs: T[], zip: string): T[] => {
+  const rank = (p: T) => (p.zip === zip ? 0 : p.zip.slice(0, 3) === zip.slice(0, 3) ? 1 : 2);
+  return xs.map((p, i) => ({ p, i })).sort((a, b) => rank(a.p) - rank(b.p) || a.i - b.i).map((x) => x.p);
+};
+
 /** FOLLOW_UP's date: signedAt + inDays, local day; never today or earlier. Pure. */
 export const followUpDue = (signedAt: Date, inDays: number, today: string, tz: string): string => {
   const due = moment(signedAt).tz(tz).add(inDays, "days").format(DAY);
@@ -269,6 +275,8 @@ export class CarePlanService {
         const near = await search({ taxonomy: sp.taxonomy, postalCode: `${zip.slice(0, 3)}*`, limit: 50 });
         registry = [...registry, ...near.filter((n) => !registry.some((r) => r.npi === n.npi))];
       }
+      // The registry also matches mailing addresses: order by the PRACTICE ZIP — that ZIP, then its area, then the rest.
+      if (zip) registry = byPracticeZip(registry, zip);
       return { ...base, ollo, registry: registry.slice(0, 25), registryStatus: "ok" as const };
     } catch (e) {
       if (!(e instanceof RegistryUnavailable)) throw e;

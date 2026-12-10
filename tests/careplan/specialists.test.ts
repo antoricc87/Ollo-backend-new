@@ -7,7 +7,7 @@ jest.mock("../../src/utility/prismaClient", () => ({ __esModule: true, default: 
 
 const { specialtyFor, SPECIALTIES } = require("../../src/services/careplan/specialists/taxonomy");
 const N = require("../../src/services/careplan/specialists/nppes.client");
-const { CarePlanService } = require("../../src/services/careplan/carePlan.service");
+const { CarePlanService, byPracticeZip } = require("../../src/services/careplan/carePlan.service");
 
 const result = (npi: string, zip = "100012861", over: any = {}) => ({
   number: npi,
@@ -81,6 +81,13 @@ describe("NPPES client", () => {
   });
 });
 
+describe("practice-ZIP order", () => {
+  it("that ZIP, then its area, then the rest (stable)", () => {
+    const xs = [{ npi: "a", zip: "11201" }, { npi: "b", zip: "10003" }, { npi: "c", zip: "10001" }, { npi: "d", zip: "10001" }];
+    expect(byPracticeZip(xs, "10001").map((x: any) => x.npi)).toEqual(["c", "d", "b", "a"]);
+  });
+});
+
 describe("specialists for a referral", () => {
   const record = { id: "r-1", consultId: "c-1", clinicianName: "Giulia Rossi", signedAt: new Date(), diagnoses: [], carePlan: [{ id: "i1", type: "REFERRAL", specialty: "Orthopedics", urgency: "routine", reason: "Knee pain" }, { id: "i2", type: "WARNING_SIGN", text: "x" }] };
   const patient = { id: "p-1", firstName: "Ada", lastName: "Lovelace", dob: new Date("1990-01-01"), email: "ada@example.com", state: "NY" };
@@ -94,7 +101,7 @@ describe("specialists for a referral", () => {
   });
 
   it("scoped to the caller's consult; Ollo clinicians of that specialty first; registry gets taxonomy + ZIP only", async () => {
-    const search = jest.fn().mockResolvedValueOnce([{ npi: "1" }]).mockResolvedValueOnce([{ npi: "1" }, { npi: "2" }]);
+    const search = jest.fn().mockResolvedValueOnce([{ npi: "1", zip: "10001" }]).mockResolvedValueOnce([{ npi: "1", zip: "10001" }, { npi: "2", zip: "10002" }]);
     const r = await CarePlanService.specialists("p-1", "c-1", "i1", { zip: "10001" }, { search });
     expect(mockPrisma.consultRequest.findFirst.mock.calls[0][0].where).toEqual({ id: "c-1", patientId: "p-1" });
     expect(r.ollo.map((c: any) => c.id)).toEqual(["cl-5"]);
