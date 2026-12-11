@@ -76,7 +76,7 @@ export const consultRecordSchema = z.object({
   signedAt: z.string().datetime(),
   diagnoses: z
     // explanation (Dec 11 2026): the doctor-approved plain-language line; null / omitted = none.
-    .array(z.object({ text: z.string().trim().min(1).max(300), code: z.string().trim().max(20).nullable().default(null), primary: z.boolean().default(false), explanation: z.string().trim().max(600).nullable().default(null) }))
+    .array(z.object({ text: z.string().trim().min(1).max(300), code: z.string().trim().max(20).nullable().default(null), primary: z.boolean().default(false), provisional: z.boolean().nullable().default(null), explanation: z.string().trim().max(600).nullable().default(null) }))
     .min(1)
     .max(20),
   afterVisitSummary: z.string().trim().min(1).max(20_000),

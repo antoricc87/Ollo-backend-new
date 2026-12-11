@@ -204,6 +204,10 @@ describe("active care: one row per visit (Dec 11 2026)", () => {
     expect(a.items.map((i: any) => i.kind)).toEqual(["seen_today", "call"]);
     expect(a.items[0]).toMatchObject({ from: "Dr. Rossi", place: "emergency" });
   });
+  it("while one visit wants them seen today, no other visit's to-do row competes with it", () => {
+    const a = buildActiveCare([], [], new Date("2026-12-03"), [{ ...row, sameDay: { specialty: "Emergency", place: "emergency" }, todo: "See an orthopedist · Find one near you" }, { ...row, consultId: "c-9", todo: "Get your blood tests · Book a blood draw" }]);
+    expect(a.items.map((i: any) => i.kind)).toEqual(["seen_today"]);
+  });
   it("after a booked specialist day: 'did you see them?' row", () => {
     const a = buildActiveCare([], [], new Date("2026-12-20"), [{ ...row, seenAsk: { itemId: "i1", specialty: "Orthopedics", bookedOn: "2026-12-18" } }]);
     expect(a.items).toEqual([{ kind: "specialist_seen", consultId: "c-1", itemId: "i1", specialty: "Orthopedics", bookedOn: "2026-12-18" }]);
@@ -235,7 +239,20 @@ describe("after-visit groups and the lab catalog (Dec 11 2026)", () => {
     expect(D.groupOf({ type: "MEDICATION", setting: "clinic" }, [])).toBe("info");
     expect(g("r")).toBe("today");
     expect(g("t-asp")).toBe("today");
-    expect(g("t-cbc")).toBe("todo");
+    expect(g("t-cbc")).toBe("later");
+  });
+  it("same day: the other to-dos wait under 'later'; without a same-day referral they are to-dos", () => {
+    const withOrtho = D.itemsOf([...septic, { id: "r2", type: "REFERRAL", specialty: "Orthopedics", urgency: "soon", place: null, reason: "x" }, { id: "t-mri", type: "TEST", kind: "imaging", name: "MRI", reason: null, forReferralId: "r2" }]);
+    const gg = (id: string, xs: any[]) => D.groupOf(xs.find((i: any) => i.id === id), xs);
+    expect(["r", "t-asp", "r2", "t-mri", "t-cbc"].map((id) => gg(id, withOrtho))).toEqual(["today", "today", "later", "later", "later"]);
+    const routine = withOrtho.filter((i: any) => i.id !== "r").map((i: any) => (i.forReferralId === "r" ? { ...i, forReferralId: null } : i));
+    expect(["r2", "t-mri", "t-cbc", "t-asp"].map((id) => gg(id, routine))).toEqual(["todo", "todo", "todo", "todo"]);
+    // Ollie still asks about them afterwards.
+    expect(openTodosOf(withOrtho, new Set(["r", "t-asp"]))).toContain("see the orthopedist");
+  });
+  it("seam #16 carries accepted plain words for tests and medications; absent = null", () => {
+    const xs = D.itemsOf([{ id: "t", type: "TEST", kind: "other", name: "Joint aspiration", reason: null, patientText: "They'll take a small sample of fluid from your knee." }, { id: "m", type: "MEDICATION", name: "IV antibiotics", setting: "clinic" }]);
+    expect(xs.map((i: any) => i.patientText)).toEqual(["They'll take a small sample of fluid from your knee.", null]);
   });
   it("lab names map to bookable keys conservatively (plain CRP and ESR stay 'bring the order')", () => {
     expect(["CBC", "Complete blood count", "CBC with differential", "CMP", "Lipid panel", "HbA1c", "TSH", "hs-CRP", "Uric acid"].map(D.labKeyFor)).toEqual(["cbc", "cbc", "cbc", "metabolic_panel", "lipid_panel", "hba1c_glucose", "tsh", "hscrp", "uric_acid"]);
@@ -245,6 +262,30 @@ describe("after-visit groups and the lab catalog (Dec 11 2026)", () => {
     const routine = D.itemsOf([{ ...septic[0], urgency: "routine", place: null }, { id: "t-mri", type: "TEST", kind: "imaging", name: "MRI of the right knee", reason: null, forReferralId: "r" }, septic[6]]);
     expect(openTodosOf(routine, new Set())).toEqual(["see the orthopedist", "get your blood tests"]);
     expect(openTodosOf(routine, new Set(["r", "t-cbc"]))).toEqual([]);
+  });
+});
+
+describe("provisional diagnoses are never offered as a condition (Dec 11 2026)", () => {
+  it("reads suspected / possible / likely / ? / rule out / r/o wording; an explicit flag wins", () => {
+    for (const t of ["Suspected septic arthritis of the right knee, likely bacterial in origin", "Possible meniscus tear", "Septic arthritis?", "Rule out DVT", "r/o appendicitis", "Probable migraine"]) expect(D.isProvisionalText(t)).toBe(true);
+    for (const t of ["Hypertension", "Patellofemoral pain syndrome, right knee", "Gastroenteritis"]) expect(D.isProvisionalText(t)).toBe(false);
+    expect(D.isProvisional({ text: "Suspected gout", provisional: false })).toBe(false);
+    expect(D.isProvisional({ text: "Gout", provisional: true })).toBe(true);
+    expect(D.isProvisional({ text: "Suspected gout", provisional: null })).toBe(true);
+  });
+  it("a provisional diagnosis is not a step (ids keep their position); seam #16 accepts the flag", () => {
+    const steps = stepItemsOf([{ text: "Suspected septic arthritis" }, { text: "Hypertension", provisional: false }, { text: "Gout", provisional: true }], []);
+    expect(steps.map((s: any) => s.id)).toEqual(["dx-1"]);
+    const p = consultRecordSchema.parse({ visitExternalId: "v", clinicianName: "G R", signedAt: "2026-12-01T15:00:00.000Z", diagnoses: [{ text: "x", provisional: true }, { text: "y" }], afterVisitSummary: "a", soapNote: "s" });
+    expect(p.diagnoses.map((d: any) => d.provisional)).toEqual([true, null]);
+  });
+  it("'Set this up' refuses a provisional diagnosis (not a step → 404, nothing written)", async () => {
+    mockPrisma.consultRequest.findFirst.mockResolvedValue({ id: "c-1", patientId: "p-1", claimedById: "cl-1", record: { ...record, diagnoses: [{ text: "Suspected septic arthritis", code: null, primary: true }] } });
+    mockPrisma.carePlanAction.findMany.mockResolvedValue([]);
+    await expect(CarePlanService.apply("p-1", "c-1", ["dx-0"])).rejects.toMatchObject({ status: 404 });
+    expect(mockPrisma.carePlanAction.upsert).not.toHaveBeenCalled();
+    mockPrisma.consultRequest.findFirst.mockReset();
+    mockPrisma.carePlanAction.findMany.mockReset();
   });
 });
 

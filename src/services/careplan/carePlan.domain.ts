@@ -12,6 +12,23 @@ export const NUTRITION_TAGS = ["low_sodium", "weight_loss", "anti_inflammatory",
 const s = (max: number) => z.string().trim().min(1).max(max);
 const opt = (max: number) => z.string().trim().max(max).nullable().default(null);
 
+/**
+ * Dec 11 2026: plain words for a test or a clinic / pickup medication, only
+ * ever doctor-accepted ones (the clinician service sends null otherwise). The
+ * app shows them instead of the name; null = the name.
+ */
+const patientText = { patientText: z.string().trim().max(400).nullable().default(null) };
+
+/**
+ * Suspected / provisional diagnoses (Dec 11 2026) are shown under "What Dr. X
+ * found" but NEVER offered as "Add to your conditions". The record carries a
+ * `provisional` flag; records published before it are read from the wording.
+ * Mirrors the clinician service's `isProvisionalText`.
+ */
+const PROVISIONAL = /(^|[^a-z])(suspect(ed)?|possible|possibly|probable|probably|likely|presumed|presumptive|query|provisional|working diagnosis|rule[ -]?out|r\/o|differential|vs\.?|versus)([^a-z]|$)|\?/i;
+export const isProvisionalText = (text: string) => PROVISIONAL.test(text);
+export const isProvisional = (d: { text: string; provisional?: boolean | null }) => (typeof d.provisional === "boolean" ? d.provisional : isProvisionalText(d.text));
+
 /** Dec 11 2026: same_day = go today (place: hospital / emergency / urgent_care). */
 export const REFERRAL_URGENCY = ["routine", "soon", "same_day"] as const;
 export const SAME_DAY_PLACES = ["hospital", "emergency", "urgent_care"] as const;
@@ -20,8 +37,8 @@ export const MED_SETTINGS = ["home", "clinic", "pickup"] as const;
 
 export const carePlanItemSchema = z.discriminatedUnion("type", [
   z.object({ id: s(64), type: z.literal("REFERRAL"), specialty: s(120), urgency: z.enum(REFERRAL_URGENCY), place: z.enum(SAME_DAY_PLACES).nullable().default(null), reason: s(500) }),
-  z.object({ id: s(64), type: z.literal("MEDICATION"), name: s(200), dose: opt(120), frequency: opt(120), duration: opt(120), notes: opt(500), setting: z.enum(MED_SETTINGS).nullable().default(null) }),
-  z.object({ id: s(64), type: z.literal("TEST"), kind: z.enum(["lab", "imaging", "other"]), name: s(200), reason: opt(500), forReferralId: z.string().trim().min(1).max(64).nullable().default(null) }),
+  z.object({ id: s(64), type: z.literal("MEDICATION"), name: s(200), dose: opt(120), frequency: opt(120), duration: opt(120), notes: opt(500), setting: z.enum(MED_SETTINGS).nullable().default(null), ...patientText }),
+  z.object({ id: s(64), type: z.literal("TEST"), kind: z.enum(["lab", "imaging", "other"]), name: s(200), reason: opt(500), forReferralId: z.string().trim().min(1).max(64).nullable().default(null), ...patientText }),
   z.object({ id: s(64), type: z.literal("NUTRITION"), instruction: s(500), tags: z.array(z.enum(NUTRITION_TAGS)).max(7).default([]) }),
   z.object({ id: s(64), type: z.literal("ACTIVITY"), instruction: s(500), avoid: z.array(s(120)).max(10).default([]), durationDays: z.number().int().min(1).max(365).nullable().default(null) }),
   z.object({ id: s(64), type: z.literal("FOLLOW_UP"), inDays: z.number().int().min(1).max(365), reason: s(300) }),
@@ -30,8 +47,8 @@ export const carePlanItemSchema = z.discriminatedUnion("type", [
 /** Written out (the backend's tsconfig is not strict, so z.infer would make every field optional). */
 export type CarePlanItem =
   | { id: string; type: "REFERRAL"; specialty: string; urgency: "routine" | "soon" | "same_day"; place: "hospital" | "emergency" | "urgent_care" | null; reason: string }
-  | { id: string; type: "MEDICATION"; name: string; dose: string | null; frequency: string | null; duration: string | null; notes: string | null; setting: "home" | "clinic" | "pickup" | null }
-  | { id: string; type: "TEST"; kind: "lab" | "imaging" | "other"; name: string; reason: string | null; forReferralId: string | null }
+  | { id: string; type: "MEDICATION"; name: string; dose: string | null; frequency: string | null; duration: string | null; notes: string | null; setting: "home" | "clinic" | "pickup" | null; patientText?: string | null }
+  | { id: string; type: "TEST"; kind: "lab" | "imaging" | "other"; name: string; reason: string | null; forReferralId: string | null; patientText?: string | null }
   | { id: string; type: "NUTRITION"; instruction: string; tags: string[] }
   | { id: string; type: "ACTIVITY"; instruction: string; avoid: string[]; durationDays: number | null }
   | { id: string; type: "FOLLOW_UP"; inDays: number; reason: string }
@@ -61,12 +78,16 @@ export const isActionable = (i: { type: string }) => i.type !== "WARNING_SIGN";
  *           itself, clinic medications, tests folded into it
  *   todo  — outside the app: a routine / soon referral, a test not done under
  *           a same-day referral
+ *   later — a to-do while a same-day referral is on the visit: it waits,
+ *           collapsed under "After your emergency visit", so nothing competes
+ *           with going today
  *   info  — shown, never offered: pickup medications, clinic medications
  *           without a same-day referral, medications whose setting the doctor
  *           has not set
- * A clinic medication is NEVER a plan row.
+ * A clinic medication is NEVER a plan row. A provisional diagnosis is not a
+ * step at all (stepItemsOf leaves it out).
  */
-export type Group = "plan" | "today" | "todo" | "info";
+export type Group = "plan" | "today" | "todo" | "later" | "info";
 export const groupOf = (i: { type: string; setting?: string | null; urgency?: string; forReferralId?: string | null }, items: { id: string; type: string; urgency?: string }[]): Group | null => {
   const sameDay = items.filter((x) => x.type === "REFERRAL" && x.urgency === "same_day");
   switch (i.type) {
@@ -78,9 +99,9 @@ export const groupOf = (i: { type: string; setting?: string | null; urgency?: st
     case "MEDICATION":
       return i.setting === "home" ? "plan" : i.setting === "clinic" && sameDay.length ? "today" : "info";
     case "REFERRAL":
-      return i.urgency === "same_day" ? "today" : "todo";
+      return i.urgency === "same_day" ? "today" : sameDay.length ? "later" : "todo";
     case "TEST":
-      return i.forReferralId && sameDay.some((r) => r.id === i.forReferralId) ? "today" : "todo";
+      return i.forReferralId && sameDay.some((r) => r.id === i.forReferralId) ? "today" : sameDay.length ? "later" : "todo";
     default:
       return null;
   }
@@ -91,7 +112,7 @@ export const groupOf = (i: { type: string; setting?: string | null; urgency?: st
 /**
  * The doctor's lab name → the bookable catalog key (booking offerings), or
  * null. Exact, conservative synonyms only: plain CRP is NOT hs-CRP (a
- * different assay), so it stays "bring the order". Pure.
+ * different assay), so it stays "bring the letter". Pure.
  */
 const LAB_SYNONYMS: [string, RegExp][] = [
   ["cbc", /^(cbc|complete blood count|full blood count|fbc)( with diff(erential)?)?$/],

@@ -141,6 +141,8 @@ export const buildActiveCare = (consults: ConsultRow[], encounters: EncounterRow
     }
   }
   for (let i = ranked.length - 1; i >= 0; i--) if (ranked[i].item.kind === "summary" && replaced.has((ranked[i].item as { consultId: string }).consultId)) ranked.splice(i, 1);
+  // Dec 11 2026: while a doctor wants them seen today, no quiet to-do row competes with it (they return afterwards).
+  if (ranked.some((r) => r.item.kind === "seen_today")) for (let i = ranked.length - 1; i >= 0; i--) if (ranked[i].item.kind === "todo") ranked.splice(i, 1);
   ranked.sort((a, b) => a.rank - b.rank || Number(b.urgent) - Number(a.urgent) || b.at - a.at);
   return {
     items: ranked.map((r) => r.item),

@@ -4,7 +4,7 @@ import prisma from "../../utility/prismaClient";
 import { RegistryProvider, RegistryUnavailable, searchRegistry } from "./specialists/nppes.client";
 import { specialtyFor } from "./specialists/taxonomy";
 import { resolveProtocol } from "../encounter/domain/protocols";
-import { ActiveAdvice, activeAdvice, ADVICE_DAYS, CarePlanItem, Group, groupOf, isActionable, itemsOf, labKeyFor, RecordItems } from "./carePlan.domain";
+import { ActiveAdvice, activeAdvice, ADVICE_DAYS, CarePlanItem, Group, groupOf, isActionable, isProvisional, itemsOf, labKeyFor, RecordItems } from "./carePlan.domain";
 
 /**
  * NEXT STEPS (Dec 10 2026) — the patient's side of the doctor's care plan.
@@ -40,7 +40,7 @@ export type NextStep = {
   specialist?: string | null;
   /** Dec 11 2026: where it sits on the after-visit screen (carePlan.domain groupOf). */
   group: Group | null;
-  /** TEST (lab): the bookable catalog key, null = "bring the order". */
+  /** TEST (lab): the bookable catalog key, null = not bookable in Ollo ("bring the letter"). */
   labKey?: string | null;
 };
 
@@ -59,13 +59,16 @@ const doctorOf = (name: string) => (name.trim() ? `Dr. ${name.trim().split(/\s+/
 export const stepItemsOf = (diagnoses: unknown, carePlan: unknown): StepItem[] => [
   ...((Array.isArray(diagnoses) ? diagnoses : []) as Diagnosis[])
     .filter((d) => d && typeof d.text === "string" && d.text.trim())
-    .map((d, i) => ({ id: `dx-${i}`, type: "DIAGNOSIS" as const, text: d.text.trim(), code: d.code ?? null })),
+    .map((d, i) => ({ d, i }))
+    // Dec 11 2026: a suspected / provisional diagnosis is never a step (ids keep their position).
+    .filter(({ d }) => !isProvisional(d))
+    .map(({ d, i }) => ({ id: `dx-${i}`, type: "DIAGNOSIS" as const, text: d.text.trim(), code: d.code ?? null })),
   ...itemsOf(carePlan),
 ];
 
 /** The open to-dos outside the app, in the patient's words: "see the orthopedist", "get your blood tests", "get the MRI". Pure. */
 export const openTodosOf = (items: CarePlanItem[], done: Set<string>): string[] => {
-  const open = items.filter((i) => !done.has(i.id) && groupOf(i, items) === "todo");
+  const open = items.filter((i) => !done.has(i.id) && (groupOf(i, items) === "todo" || groupOf(i, items) === "later"));
   const out: string[] = [];
   for (const i of open) if (i.type === "REFERRAL") out.push(`see the ${specialtyFor(i.specialty)?.person ?? `${i.specialty.toLowerCase()} specialist`}`);
   if (open.some((i) => i.type === "TEST" && i.kind === "lab")) out.push("get your blood tests");
@@ -181,7 +184,7 @@ export class CarePlanService {
       warningSigns: items.filter((i): i is Extract<CarePlanItem, { type: "WARNING_SIGN" }> => i.type === "WARNING_SIGN").map((i) => ({ itemId: i.id, text: i.text })),
       pending: steps.filter((s) => s.status === "SUGGESTED" && !s.alreadyOnRecord).length,
       // Explanations come only from the doctor (accepted in the clinician app); the app writes none.
-      diagnoses: ((Array.isArray(record.diagnoses) ? record.diagnoses : []) as Diagnosis[]).map((d, n) => ({ itemId: `dx-${n}`, text: d.text, explanation: d.explanation ?? null })),
+      diagnoses: ((Array.isArray(record.diagnoses) ? record.diagnoses : []) as Diagnosis[]).map((d, n) => ({ itemId: `dx-${n}`, text: d.text, provisional: isProvisional(d), explanation: d.explanation ?? null })),
       setUpAt: (actions.find((a) => a.itemId === SETUP_ITEM)?.doneAt ?? null)?.toISOString() ?? null,
       insurance: insurance?.benefits
         ? { referralRequired: insurance.benefits.referralRequired, specialistVisit: specialist?.inNetwork ?? null, expired: insurance.benefits.expired, caveat: insurance.caveat }
@@ -330,7 +333,7 @@ export class CarePlanService {
         const planRows = items.filter((i) => groupOf(i, items) === "plan");
         const setUp = mine.some((a) => a.itemId === SETUP_ITEM) || !planRows.some((i) => open(i.id));
         // The first open to-do, in the patient's words (a referral first, then the blood draw, then other orders).
-        const todos = items.filter((i) => groupOf(i, items) === "todo" && open(i.id));
+        const todos = items.filter((i) => (groupOf(i, items) === "todo" || groupOf(i, items) === "later") && open(i.id));
         const ref = todos.find((i): i is Extract<CarePlanItem, { type: "REFERRAL" }> => i.type === "REFERRAL");
         const labs = todos.filter((i) => i.type === "TEST" && i.kind === "lab");
         const other = todos.find((i): i is Extract<CarePlanItem, { type: "TEST" }> => i.type === "TEST" && i.kind !== "lab");
@@ -342,7 +345,7 @@ export class CarePlanService {
               : labs.length
                 ? "Get your blood tests · Book a blood draw"
                 : other
-                  ? `${other.name} · bring the order`
+                  ? `${other.name} · bring the letter`
                   : null
             : null;
         const booked = mine.find((a) => a.type === "REFERRAL" && a.status === "DONE" && typeof (a.data as { bookedOn?: unknown } | null)?.bookedOn === "string");
