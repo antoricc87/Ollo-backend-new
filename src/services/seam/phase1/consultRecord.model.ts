@@ -15,7 +15,7 @@ import { sendNow } from "../../notifications/notifications.service";
 import { ConsultError } from "./consult.model";
 import { CarePlanItem, itemsOf } from "../../careplan/carePlan.domain";
 
-export type Diagnosis = { text: string; code: string | null; primary: boolean };
+export type Diagnosis = { text: string; code: string | null; primary: boolean; explanation?: string | null };
 export type Referral = { specialty: string; reason: string; body: string };
 export type RecordInput = {
   visitExternalId: string;

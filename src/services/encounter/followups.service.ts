@@ -67,16 +67,19 @@ export const askCarePlanFollowUps = async (patientId: string, today: string) => 
   const due = await CarePlanService.dueFollowUps(patientId, today);
   const out: { actionId: string; threadId: string }[] = [];
   for (const f of due) {
+    // Dec 11 2026: the visit's open to-dos (booked elsewhere is fine) are asked here, in one line — the app has no "mark as done".
+    const todos = f.openTodos?.length ? f.openTodos.join(" and ") : null;
+    const askTodos = todos ? ` Also ask once, in one line, whether they managed to ${todos} (booked elsewhere is fine); never push.` : "";
     const thread = await threadStore.create(patientId, { source: "PROACTIVE", title: `Checking in after your visit` });
     await threadStore.append(thread.id, [
       {
         role: "SYSTEM",
         content: f.handover
-          ? `A week since their visit with ${f.from}${f.about ? ` about ${f.about.toLowerCase()}` : ""}; the doctor set no follow-up, so Ollo asks ONCE (ruling Dec 10 2026). Ask how it is now; nothing else. If it is not better or worse, offer to ask ${f.from} again: start a check-in (start_checkin) — a doctor request from it goes back to ${f.from}. If it is better, say so warmly in one line. Never advise on treatment or medication.`
-          : `Follow-up ${f.from} asked for at their visit${f.reason ? ` (the doctor's words: "${f.reason}")` : ""}. Ask how things are; nothing else. If they say it is not better or worse, offer to start a check-in (start_checkin) — a doctor request from it goes back to ${f.from}. If it is better, say so warmly in one line. Never advise on treatment or medication.`,
+          ? `A week since their visit with ${f.from}${f.about ? ` about ${f.about.toLowerCase()}` : ""}; the doctor set no follow-up, so Ollo asks ONCE (ruling Dec 10 2026). Ask how it is now; nothing else. If it is not better or worse, offer to ask ${f.from} again: start a check-in (start_checkin) — a doctor request from it goes back to ${f.from}. If it is better, say so warmly in one line. Never advise on treatment or medication.${askTodos}`
+          : `Follow-up ${f.from} asked for at their visit${f.reason ? ` (the doctor's words: "${f.reason}")` : ""}. Ask how things are; nothing else. If they say it is not better or worse, offer to start a check-in (start_checkin) — a doctor request from it goes back to ${f.from}. If it is better, say so warmly in one line. Never advise on treatment or medication.${askTodos}`,
         meta: { carePlanFollowUp: { consultId: f.consultId, actionId: f.actionId } },
       },
-      { role: "ASSISTANT", content: f.handover ? `It's been a week since your visit with ${f.from}${f.about ? ` about your ${f.about.toLowerCase()}` : ""}. How is it now — better, about the same, or worse?` : `It's the day ${f.from} asked me to check in after your visit. How are things now — better, about the same, or worse?`, meta: { carePlanFollowUp: { consultId: f.consultId, actionId: f.actionId } } },
+      { role: "ASSISTANT", content: `${f.handover ? `It's been a week since your visit with ${f.from}${f.about ? ` about your ${f.about.toLowerCase()}` : ""}. How is it now — better, about the same, or worse?` : `It's the day ${f.from} asked me to check in after your visit. How are things now — better, about the same, or worse?`}${todos ? ` And did you manage to ${todos}?` : ""}`, meta: { carePlanFollowUp: { consultId: f.consultId, actionId: f.actionId } } },
     ]);
     await threadStore.markUnseen(thread.id);
     await CarePlanService.markAsked(patientId, f.actionId, f.data, thread.id);

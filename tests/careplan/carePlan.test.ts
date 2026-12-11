@@ -8,13 +8,14 @@ const mockPrisma: any = {
   medicationSummary: { create: jest.fn() },
   carePlanAction: { createMany: jest.fn(), findMany: jest.fn(), upsert: jest.fn(), updateMany: jest.fn() },
   consultRecord: { findMany: jest.fn() },
+  serviceBooking: { findFirst: jest.fn() },
 };
 jest.mock("../../src/utility/prismaClient", () => ({ __esModule: true, default: mockPrisma }));
 jest.mock("../../src/services/insurance/model/insurance.model", () => ({ __esModule: true, default: { get: jest.fn().mockResolvedValue(null) } }));
 jest.mock("../../src/services/notifications/notifications.service", () => ({ sendNow: jest.fn(), queueNotification: jest.fn() }));
 
 const D = require("../../src/services/careplan/carePlan.domain");
-const { CarePlanService, stepItemsOf, followUpDue } = require("../../src/services/careplan/carePlan.service");
+const { CarePlanService, stepItemsOf, followUpDue, openTodosOf } = require("../../src/services/careplan/carePlan.service");
 const { consultRecordSchema } = require("../../src/services/seam/seam.schema");
 const { doctorSignFlags, withFlags } = require("../../src/services/encounter/domain/redflags");
 const { buildActiveCare } = require("../../src/services/seam/phase1/activeCare.model");
@@ -135,7 +136,10 @@ describe("CarePlanService — patient-scoped", () => {
     mockPrisma.consultRequest.findFirst.mockResolvedValueOnce({ id: "c-1", patientId: "p-1", claimedById: "cl-1", record });
     mockPrisma.carePlanAction.findMany.mockResolvedValueOnce([{ itemId: "i3", status: "DISMISSED", doneAt: null, dismissedAt: new Date(), data: null }]);
     mockPrisma.patientSummary.findUnique.mockResolvedValueOnce({ id: "s-1", conditions: [], medications: [{ medication: { name: "ibuprofen" } }] });
+    // Fixed clock: the follow-up day is never before tomorrow.
+    jest.useFakeTimers().setSystemTime(new Date("2026-12-02T12:00:00Z"));
     const r = await CarePlanService.list("p-1", "c-1");
+    jest.useRealTimers();
     const rows = mockPrisma.carePlanAction.createMany.mock.calls[0][0];
     expect(rows.skipDuplicates).toBe(true);
     expect(rows.data.map((d: any) => d.itemId)).toEqual(["dx-0", "i1", "i2", "i3", "i4", "i6"]);
@@ -183,19 +187,118 @@ describe("CarePlanService — patient-scoped", () => {
   });
 });
 
-describe("active care: next steps row", () => {
+describe("active care: one row per visit (Dec 11 2026)", () => {
   const consult = (over: any = {}) => ({ id: "c-1", status: "DONE", urgency: "ROUTINE", encounterId: null, createdAt: signedAt, claimedBy: { firstName: "Giulia", lastName: "Rossi" }, encounter: null, record: { signedAt, patientViewedAt: new Date() }, calls: [], _count: { messages: 0 }, ...over });
-  const pending = [{ consultId: "c-1", from: "Dr. Rossi", signedAt, pending: 4 }];
-  it("shows 'N next steps from Dr. X' once the summary was opened", () => {
-    const a = buildActiveCare([consult()], [], new Date("2026-12-03"), pending);
-    expect(a.items).toEqual([{ kind: "next_steps", consultId: "c-1", from: "Dr. Rossi", pending: 4, signedAt: signedAt.toISOString() }]);
+  const row = { consultId: "c-1", from: "Dr. Rossi", signedAt, setUp: true, todo: null, sameDay: null };
+  it("'Set up your plan' until set up — it replaces the visit's 'summary is ready' row", () => {
+    expect(buildActiveCare([consult()], [], new Date("2026-12-03"), [{ ...row, setUp: false }]).items).toEqual([{ kind: "plan_setup", consultId: "c-1", from: "Dr. Rossi", signedAt: signedAt.toISOString() }]);
+    expect(buildActiveCare([consult({ record: { signedAt, patientViewedAt: null } })], [], new Date("2026-12-03"), [{ ...row, setUp: false }]).items.map((i: any) => i.kind)).toEqual(["plan_setup"]);
   });
-  it("after a booked specialist day: 'did you see them?' row, even with nothing else pending", () => {
-    const a = buildActiveCare([], [], new Date("2026-12-20"), [{ ...pending[0], pending: 0, seenAsk: { itemId: "i1", specialty: "Orthopedics", bookedOn: "2026-12-18" } }]);
+  it("after set-up, the first open to-do; with nothing open, nothing", () => {
+    expect(buildActiveCare([], [], new Date("2026-12-03"), [{ ...row, todo: "See an orthopedist · Find one near you" }]).items).toEqual([{ kind: "todo", consultId: "c-1", from: "Dr. Rossi", line: "See an orthopedist · Find one near you", signedAt: signedAt.toISOString() }]);
+    expect(buildActiveCare([], [], new Date("2026-12-03"), [row]).items).toEqual([]);
+  });
+  it("same day: 'seen today' ranks above everything, even a ringing call, and replaces the set-up row", () => {
+    const call = consult({ id: "c-2", status: "IN_VISIT", calls: [{ id: "k", state: "ACTIVE", createdAt: new Date("2026-12-03") }] });
+    const a = buildActiveCare([call], [], new Date("2026-12-03"), [{ ...row, setUp: false, sameDay: { specialty: "Orthopedics", place: "emergency" } }]);
+    expect(a.items.map((i: any) => i.kind)).toEqual(["seen_today", "call"]);
+    expect(a.items[0]).toMatchObject({ from: "Dr. Rossi", place: "emergency" });
+  });
+  it("after a booked specialist day: 'did you see them?' row", () => {
+    const a = buildActiveCare([], [], new Date("2026-12-20"), [{ ...row, seenAsk: { itemId: "i1", specialty: "Orthopedics", bookedOn: "2026-12-18" } }]);
     expect(a.items).toEqual([{ kind: "specialist_seen", consultId: "c-1", itemId: "i1", specialty: "Orthopedics", bookedOn: "2026-12-18" }]);
   });
-  it("not while the same visit's summary row is up, nor with nothing pending", () => {
-    expect(buildActiveCare([consult({ record: { signedAt, patientViewedAt: null } })], [], new Date("2026-12-03"), pending).items.map((i: any) => i.kind)).toEqual(["summary"]);
-    expect(buildActiveCare([], [], new Date("2026-12-03"), [{ ...pending[0], pending: 0 }]).items).toEqual([]);
+});
+
+describe("after-visit groups and the lab catalog (Dec 11 2026)", () => {
+  const septic = [
+    { id: "r", type: "REFERRAL", specialty: "Orthopedics", urgency: "same_day", place: "emergency", reason: "Suspected septic knee" },
+    { id: "m-iv", type: "MEDICATION", name: "IV antibiotics", dose: null, frequency: null, duration: null, notes: null, setting: "clinic" },
+    { id: "m-home", type: "MEDICATION", name: "Ibuprofen", dose: "400 mg", frequency: null, duration: null, notes: null, setting: "home" },
+    { id: "m-rx", type: "MEDICATION", name: "Cefalexin", dose: null, frequency: null, duration: null, notes: null, setting: "pickup" },
+    { id: "m-old", type: "MEDICATION", name: "Antibiotics", dose: null, frequency: null, duration: null, notes: null },
+    { id: "t-asp", type: "TEST", kind: "other", name: "Joint aspiration", reason: null, forReferralId: "r" },
+    { id: "t-cbc", type: "TEST", kind: "lab", name: "CBC", reason: null, forReferralId: null },
+  ];
+  const items = D.itemsOf(septic);
+  const g = (id: string) => D.groupOf(items.find((i: any) => i.id === id), items);
+  it("seam #16 accepts setting / same_day / place / forReferralId; older items read as null", () => {
+    expect(items).toHaveLength(7);
+    expect(items.find((i: any) => i.id === "m-old").setting).toBeNull();
+    expect(D.itemsOf([{ id: "x", type: "TEST", kind: "lab", name: "CBC", reason: null }])[0].forReferralId).toBeNull();
+  });
+  it("a clinic medication is NEVER a plan row; only home ones are; pickup and unset are info", () => {
+    expect(g("m-iv")).toBe("today");
+    expect(g("m-home")).toBe("plan");
+    expect(g("m-rx")).toBe("info");
+    expect(g("m-old")).toBe("info");
+    expect(D.groupOf({ type: "MEDICATION", setting: "clinic" }, [])).toBe("info");
+    expect(g("r")).toBe("today");
+    expect(g("t-asp")).toBe("today");
+    expect(g("t-cbc")).toBe("todo");
+  });
+  it("lab names map to bookable keys conservatively (plain CRP and ESR stay 'bring the order')", () => {
+    expect(["CBC", "Complete blood count", "CBC with differential", "CMP", "Lipid panel", "HbA1c", "TSH", "hs-CRP", "Uric acid"].map(D.labKeyFor)).toEqual(["cbc", "cbc", "cbc", "metabolic_panel", "lipid_panel", "hba1c_glucose", "tsh", "hscrp", "uric_acid"]);
+    expect(["CRP", "C-reactive protein", "ESR", "Blood cultures", "Synovial fluid culture"].map(D.labKeyFor)).toEqual([null, null, null, null, null]);
+  });
+  it("open to-dos for Ollie's follow-up, in the patient's words", () => {
+    const routine = D.itemsOf([{ ...septic[0], urgency: "routine", place: null }, { id: "t-mri", type: "TEST", kind: "imaging", name: "MRI of the right knee", reason: null, forReferralId: "r" }, septic[6]]);
+    expect(openTodosOf(routine, new Set())).toEqual(["see the orthopedist", "get your blood tests"]);
+    expect(openTodosOf(routine, new Set(["r", "t-cbc"]))).toEqual([]);
+  });
+});
+
+describe("'Set this up' — one confirmation for the ticked rows (Dec 11 2026)", () => {
+  const rec = { ...record, carePlan: [...plan.map((i) => (i.type === "MEDICATION" ? { ...i, setting: "home" } : i)), { id: "m-iv", type: "MEDICATION", name: "IV antibiotics", dose: null, frequency: null, duration: null, notes: null, setting: "clinic" }] };
+  beforeEach(() => {
+    mockPrisma.consultRequest.findFirst.mockResolvedValue({ id: "c-1", patientId: "p-1", claimedById: "cl-1", record: rec });
+    mockPrisma.carePlanAction.upsert.mockImplementation(async (a: any) => ({ ...a.create, patientId: "p-1" }));
+    mockPrisma.carePlanAction.findMany.mockResolvedValue([]);
+    mockPrisma.patientSummary.findUnique.mockResolvedValue({ id: "s-1", conditions: [], medications: [] });
+    mockPrisma.condition.upsert.mockResolvedValue({ id: "cond-1" });
+    mockPrisma.medication.upsert.mockResolvedValue({ id: "med-1" });
+  });
+  afterEach(() => {
+    mockPrisma.consultRequest.findFirst.mockReset();
+    mockPrisma.carePlanAction.upsert.mockReset();
+    mockPrisma.carePlanAction.findMany.mockReset();
+  });
+  it("is patient-scoped: someone else's consult → 404, nothing written", async () => {
+    mockPrisma.consultRequest.findFirst.mockResolvedValueOnce(null);
+    await expect(CarePlanService.apply("p-2", "c-1", ["dx-0"])).rejects.toMatchObject({ status: 404 });
+    expect(mockPrisma.consultRequest.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: "c-1", patientId: "p-2" } }));
+    expect(mockPrisma.carePlanAction.upsert).not.toHaveBeenCalled();
+  });
+  it("refuses a clinic medication, a referral or a test before writing anything", async () => {
+    for (const id of ["m-iv", "i1"]) {
+      await expect(CarePlanService.apply("p-1", "c-1", ["dx-0", id])).rejects.toMatchObject({ status: 400 });
+    }
+    await expect(CarePlanService.apply("p-1", "c-1", ["nope"])).rejects.toMatchObject({ status: 404 });
+    expect(mockPrisma.carePlanAction.upsert).not.toHaveBeenCalled();
+    expect(mockPrisma.conditionSummary.create).not.toHaveBeenCalled();
+  });
+  it("applies the ticked rows through the done path, leaves the rest SUGGESTED, records the set-up", async () => {
+    await CarePlanService.apply("p-1", "c-1", ["dx-0", "i6", "i4"]);
+    const done = mockPrisma.carePlanAction.upsert.mock.calls.map((c: any) => c[0].where.recordId_itemId.itemId);
+    expect(done).toEqual(["dx-0", "i6", "i4", "plan-setup"]);
+    expect(mockPrisma.conditionSummary.create).toHaveBeenCalledTimes(1);
+    expect(mockPrisma.medicationSummary.create).toHaveBeenCalledTimes(1);
+    expect(mockPrisma.carePlanAction.upsert.mock.calls.every((c: any) => c[0].create.patientId === "p-1")).toBe(true);
+  });
+  it("is idempotent: rows already DONE are not applied again", async () => {
+    mockPrisma.carePlanAction.findMany.mockResolvedValueOnce([{ itemId: "dx-0" }, { itemId: "i6" }]);
+    await CarePlanService.apply("p-1", "c-1", ["dx-0", "i6", "dx-0"]);
+    expect(mockPrisma.carePlanAction.findMany.mock.calls[0][0].where).toMatchObject({ patientId: "p-1", recordId: "r-1", status: "DONE" });
+    expect(mockPrisma.carePlanAction.upsert.mock.calls.map((c: any) => c[0].where.recordId_itemId.itemId)).toEqual(["plan-setup"]);
+    expect(mockPrisma.conditionSummary.create).not.toHaveBeenCalled();
+  });
+  it("a lab booked in the app marks only tests its booking covers; another patient's booking → 404", async () => {
+    const labRec = { ...record, carePlan: [{ id: "t-cbc", type: "TEST", kind: "lab", name: "CBC", reason: null }, { id: "t-crp", type: "TEST", kind: "lab", name: "CRP", reason: null }] };
+    mockPrisma.consultRequest.findFirst.mockResolvedValue({ id: "c-1", patientId: "p-1", record: labRec });
+    mockPrisma.serviceBooking.findFirst.mockResolvedValueOnce(null);
+    await expect(CarePlanService.booked("p-1", "c-1", "b-x", ["t-cbc"])).rejects.toMatchObject({ status: 404 });
+    expect(mockPrisma.serviceBooking.findFirst.mock.calls[0][0].where).toEqual({ id: "b-x", patientId: "p-1", status: "confirmed" });
+    mockPrisma.serviceBooking.findFirst.mockResolvedValueOnce({ id: "b-1", itemKeys: ["cbc"], startsAt: new Date("2026-12-14T14:00:00Z") });
+    expect(await CarePlanService.booked("p-1", "c-1", "b-1", ["t-cbc", "t-crp"])).toEqual({ marked: ["t-cbc"] });
   });
 });

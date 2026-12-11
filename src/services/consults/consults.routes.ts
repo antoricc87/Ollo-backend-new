@@ -58,6 +58,16 @@ export default class Routes {
     this.app.get("/api/consults/:id", verifyToken, handler("fetch the consult", (p, req) => PatientConsultService.get(p, String(req.params.id)), "Consult fetched"));
     // The visit's next steps (Dec 10 2026): recommendations; nothing is applied until the patient confirms one here.
     this.app.get("/api/consults/:id/next-steps", verifyToken, handler("load your next steps", (p, req) => CarePlanService.list(p, String(req.params.id)), "Next steps fetched"));
+    // "Set this up" (Dec 11 2026): the plan rows the patient left ticked, in one go; unticked rows stay suggested.
+    this.app.post("/api/consults/:id/next-steps/apply", verifyToken, handler("set up your plan", (p, req) => {
+      const ids = Array.isArray(req.body?.itemIds) ? req.body.itemIds.filter((x: unknown): x is string => typeof x === "string" && x.length <= 64).slice(0, 40) : [];
+      return CarePlanService.apply(p, String(req.params.id), ids);
+    }, "Plan set up"));
+    // Lab tests booked in the app: marked done from the patient's own confirmed booking.
+    this.app.post("/api/consults/:id/next-steps/booked", verifyToken, handler("save the booking", (p, req) => {
+      const ids = Array.isArray(req.body?.itemIds) ? req.body.itemIds.filter((x: unknown): x is string => typeof x === "string" && x.length <= 64).slice(0, 40) : [];
+      return CarePlanService.booked(p, String(req.params.id), String(req.body?.bookingId ?? ""), ids);
+    }, "Booking saved"));
     this.app.post("/api/consults/:id/next-steps/:itemId/done", verifyToken, handler("save that step", (p, req) => {
       const bookedOn = typeof req.body?.bookedOn === "string" && req.body.bookedOn.trim() ? req.body.bookedOn.trim() : null;
       return CarePlanService.act(p, String(req.params.id), String(req.params.itemId), "done", { bookedOn, seen: req.body?.seen === true });

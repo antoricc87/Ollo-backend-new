@@ -12,10 +12,16 @@ export const NUTRITION_TAGS = ["low_sodium", "weight_loss", "anti_inflammatory",
 const s = (max: number) => z.string().trim().min(1).max(max);
 const opt = (max: number) => z.string().trim().max(max).nullable().default(null);
 
+/** Dec 11 2026: same_day = go today (place: hospital / emergency / urgent_care). */
+export const REFERRAL_URGENCY = ["routine", "soon", "same_day"] as const;
+export const SAME_DAY_PLACES = ["hospital", "emergency", "urgent_care"] as const;
+/** home = they take it themselves; clinic = given at the clinic or hospital (e.g. IV); pickup = collect at the pharmacy. null = not set (older records). */
+export const MED_SETTINGS = ["home", "clinic", "pickup"] as const;
+
 export const carePlanItemSchema = z.discriminatedUnion("type", [
-  z.object({ id: s(64), type: z.literal("REFERRAL"), specialty: s(120), urgency: z.enum(["routine", "soon"]), reason: s(500) }),
-  z.object({ id: s(64), type: z.literal("MEDICATION"), name: s(200), dose: opt(120), frequency: opt(120), duration: opt(120), notes: opt(500) }),
-  z.object({ id: s(64), type: z.literal("TEST"), kind: z.enum(["lab", "imaging", "other"]), name: s(200), reason: opt(500) }),
+  z.object({ id: s(64), type: z.literal("REFERRAL"), specialty: s(120), urgency: z.enum(REFERRAL_URGENCY), place: z.enum(SAME_DAY_PLACES).nullable().default(null), reason: s(500) }),
+  z.object({ id: s(64), type: z.literal("MEDICATION"), name: s(200), dose: opt(120), frequency: opt(120), duration: opt(120), notes: opt(500), setting: z.enum(MED_SETTINGS).nullable().default(null) }),
+  z.object({ id: s(64), type: z.literal("TEST"), kind: z.enum(["lab", "imaging", "other"]), name: s(200), reason: opt(500), forReferralId: z.string().trim().min(1).max(64).nullable().default(null) }),
   z.object({ id: s(64), type: z.literal("NUTRITION"), instruction: s(500), tags: z.array(z.enum(NUTRITION_TAGS)).max(7).default([]) }),
   z.object({ id: s(64), type: z.literal("ACTIVITY"), instruction: s(500), avoid: z.array(s(120)).max(10).default([]), durationDays: z.number().int().min(1).max(365).nullable().default(null) }),
   z.object({ id: s(64), type: z.literal("FOLLOW_UP"), inDays: z.number().int().min(1).max(365), reason: s(300) }),
@@ -23,9 +29,9 @@ export const carePlanItemSchema = z.discriminatedUnion("type", [
 ]);
 /** Written out (the backend's tsconfig is not strict, so z.infer would make every field optional). */
 export type CarePlanItem =
-  | { id: string; type: "REFERRAL"; specialty: string; urgency: "routine" | "soon"; reason: string }
-  | { id: string; type: "MEDICATION"; name: string; dose: string | null; frequency: string | null; duration: string | null; notes: string | null }
-  | { id: string; type: "TEST"; kind: "lab" | "imaging" | "other"; name: string; reason: string | null }
+  | { id: string; type: "REFERRAL"; specialty: string; urgency: "routine" | "soon" | "same_day"; place: "hospital" | "emergency" | "urgent_care" | null; reason: string }
+  | { id: string; type: "MEDICATION"; name: string; dose: string | null; frequency: string | null; duration: string | null; notes: string | null; setting: "home" | "clinic" | "pickup" | null }
+  | { id: string; type: "TEST"; kind: "lab" | "imaging" | "other"; name: string; reason: string | null; forReferralId: string | null }
   | { id: string; type: "NUTRITION"; instruction: string; tags: string[] }
   | { id: string; type: "ACTIVITY"; instruction: string; avoid: string[]; durationDays: number | null }
   | { id: string; type: "FOLLOW_UP"; inDays: number; reason: string }
@@ -44,6 +50,71 @@ export const itemsOf = (json: unknown): CarePlanItem[] =>
 
 /** Items the patient is asked about (warning signs are a pinned list, never an action). */
 export const isActionable = (i: { type: string }) => i.type !== "WARNING_SIGN";
+
+/* ------------------------ after-visit groups (Dec 11 2026) ------------------------ */
+
+/**
+ * Where an item sits on the after-visit screen:
+ *   plan  — the app can set it up (pre-ticked, ONE "Set this up"): a condition,
+ *           a HOME medication, workout limits, meals, Ollie's follow-up
+ *   today — happens at the place a same-day referral sends them: the referral
+ *           itself, clinic medications, tests folded into it
+ *   todo  — outside the app: a routine / soon referral, a test not done under
+ *           a same-day referral
+ *   info  — shown, never offered: pickup medications, clinic medications
+ *           without a same-day referral, medications whose setting the doctor
+ *           has not set
+ * A clinic medication is NEVER a plan row.
+ */
+export type Group = "plan" | "today" | "todo" | "info";
+export const groupOf = (i: { type: string; setting?: string | null; urgency?: string; forReferralId?: string | null }, items: { id: string; type: string; urgency?: string }[]): Group | null => {
+  const sameDay = items.filter((x) => x.type === "REFERRAL" && x.urgency === "same_day");
+  switch (i.type) {
+    case "DIAGNOSIS":
+    case "NUTRITION":
+    case "ACTIVITY":
+    case "FOLLOW_UP":
+      return "plan";
+    case "MEDICATION":
+      return i.setting === "home" ? "plan" : i.setting === "clinic" && sameDay.length ? "today" : "info";
+    case "REFERRAL":
+      return i.urgency === "same_day" ? "today" : "todo";
+    case "TEST":
+      return i.forReferralId && sameDay.some((r) => r.id === i.forReferralId) ? "today" : "todo";
+    default:
+      return null;
+  }
+};
+
+/* ------------------------------ lab catalog mapping ------------------------------ */
+
+/**
+ * The doctor's lab name → the bookable catalog key (booking offerings), or
+ * null. Exact, conservative synonyms only: plain CRP is NOT hs-CRP (a
+ * different assay), so it stays "bring the order". Pure.
+ */
+const LAB_SYNONYMS: [string, RegExp][] = [
+  ["cbc", /^(cbc|complete blood count|full blood count|fbc)( with diff(erential)?)?$/],
+  ["metabolic_panel", /^(cmp|bmp|comprehensive metabolic panel|basic metabolic panel|metabolic panel|chem(istry)? ?(7|14)?)$/],
+  ["lipid_panel", /^(lipid panel|lipid profile|lipids|cholesterol panel|fasting lipids)$/],
+  ["hba1c_glucose", /^(hba1c|a1c|hemoglobin a1c|haemoglobin a1c|glycated hemoglobin)$/],
+  ["tsh", /^(tsh|thyroid stimulating hormone)$/],
+  ["thyroid_full", /^(thyroid panel|full thyroid panel|tsh (and|\+) free t4)$/],
+  ["vitamin_d", /^(vitamin d|25 oh vitamin d|25 hydroxy vitamin d|vit d)$/],
+  ["hscrp", /^(hs crp|hscrp|high sensitivity crp|high sensitivity c reactive protein)$/],
+  ["uric_acid", /^(uric acid|serum urate|urate)$/],
+  ["iron_panel", /^(iron panel|iron studies|ferritin and iron)$/],
+  ["b12_folate", /^(b12 and folate|vitamin b12 and folate)$/],
+  ["psa", /^(psa|prostate specific antigen)$/],
+  ["hiv", /^(hiv|hiv test|hiv screen)$/],
+  ["hepatitis_c", /^(hepatitis c|hep c|hcv antibody)$/],
+  ["urine_acr", /^(urine acr|urine albumin|albumin creatinine ratio)$/],
+];
+const labNorm = (t: string) => t.toLowerCase().normalize("NFKD").replace(/[^a-z0-9+]+/g, " ").replace(/\s+/g, " ").trim();
+export const labKeyFor = (name: string): string | null => {
+  const n = labNorm(name);
+  return LAB_SYNONYMS.find(([, re]) => re.test(n))?.[0] ?? null;
+};
 
 /* ------------------------------- active advice ------------------------------ */
 

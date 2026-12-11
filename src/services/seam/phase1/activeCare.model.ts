@@ -20,9 +20,12 @@ import { CarePlanService } from "../../careplan/carePlan.service";
  *               (that keeps its own script) and not when they chose their own
  *               doctor
  *   summary   — a finished visit whose summary they haven't opened, 7 days
- *   next_steps — a finished visit (90 days) whose care-plan steps they have not
- *               answered yet: "N next steps from Dr. X" (Dec 10 2026); not shown
- *               while the same visit's summary row is up
+ *   seen_today — Dec 11 2026: the doctor's same-day referral ("Dr. X wants you
+ *               seen today"), 48 h, ranked above everything
+ *   plan_setup — a finished visit (90 days) whose plan they haven't set up:
+ *               "Set up your plan from Dr. X" (replaces that visit's summary row)
+ *   todo       — after set-up, the first open to-do outside the app
+ *               ("See an orthopedist · Find one near you"), 30 days
  *   specialist_seen — the day after a booked specialist visit: "Did you see
  *               the orthopedist?" until they say so
  * `encounterIds` = the check-ins these items cover, so the check-in row skips them.
@@ -36,7 +39,9 @@ export type ActiveItem =
   | { kind: "consult"; consultId: string; status: "WAITING" | "CLAIMED" | "IN_VISIT"; urgent: boolean; clinicianName: string | null; about: string | null; unread: number }
   | { kind: "same_day"; encounterId: string; signalKey: string; about: string; since: string }
   | { kind: "summary"; consultId: string; clinicianName: string | null; about: string | null; signedAt: string }
-  | { kind: "next_steps"; consultId: string; from: string; pending: number; signedAt: string }
+  | { kind: "seen_today"; consultId: string; from: string; specialty: string; place: "hospital" | "emergency" | "urgent_care" | null; signedAt: string }
+  | { kind: "plan_setup"; consultId: string; from: string; signedAt: string }
+  | { kind: "todo"; consultId: string; from: string; line: string; signedAt: string }
   | { kind: "specialist_seen"; consultId: string; itemId: string; specialty: string; person?: string | null; bookedOn: string };
 
 export type ActiveCare = { items: ActiveItem[]; encounterIds: string[]; unread: number };
@@ -84,9 +89,17 @@ export const advisedSameDay = (e: EncounterRow) => {
   return flags.some((f) => f.level === "SEEK_CARE_NOW") || next === "SEE_SOMEONE_TODAY" || e.events.some((x) => x.kind === "advised_same_day");
 };
 
-const RANK = { call: 0, unread: 1, same_day: 2, IN_VISIT: 3, CLAIMED: 4, WAITING: 5, summary: 6, next_steps: 7 } as const;
+const RANK = { seen_today: -1, call: 0, unread: 1, same_day: 2, IN_VISIT: 3, CLAIMED: 4, WAITING: 5, plan_setup: 6, summary: 6, next_steps: 7 } as const;
 
-export type PendingSteps = { consultId: string; from: string; signedAt: Date; pending: number; seenAsk?: { itemId: string; specialty: string; person?: string | null; bookedOn: string } | null };
+export type PendingSteps = {
+  consultId: string;
+  from: string;
+  signedAt: Date;
+  sameDay?: { specialty: string; place: "hospital" | "emergency" | "urgent_care" | null } | null;
+  setUp?: boolean;
+  todo?: string | null;
+  seenAsk?: { itemId: string; specialty: string; person?: string | null; bookedOn: string } | null;
+};
 
 /** Pure: rows → the strip. Exported for tests. */
 export const buildActiveCare = (consults: ConsultRow[], encounters: EncounterRow[], now: Date = new Date(), nextSteps: PendingSteps[] = []): ActiveCare => {
@@ -111,12 +124,23 @@ export const buildActiveCare = (consults: ConsultRow[], encounters: EncounterRow
     if (now.getTime() - e.createdAt.getTime() >= SAME_DAY_HOURS * 3_600_000 || !advisedSameDay(e)) continue;
     ranked.push({ rank: RANK.same_day, urgent: true, at: +e.createdAt, encounterId: e.id, item: { kind: "same_day", encounterId: e.id, signalKey: `checkin:${e.id}`, about: aboutOf(e) ?? "Your check-in", since: e.createdAt.toISOString() } });
   }
-  const summaries = new Set(ranked.filter((r) => r.item.kind === "summary").map((r) => (r.item as { consultId: string }).consultId));
+  // One row per visit: same-day > set up your plan > the summary is ready > the next to-do.
+  const replaced = new Set<string>();
   for (const n of nextSteps) {
-    if (n.seenAsk) ranked.push({ rank: RANK.next_steps, urgent: false, at: +n.signedAt, encounterId: null, item: { kind: "specialist_seen", consultId: n.consultId, ...n.seenAsk } });
-    if (n.pending <= 0 || summaries.has(n.consultId)) continue;
-    ranked.push({ rank: RANK.next_steps, urgent: false, at: +n.signedAt, encounterId: null, item: { kind: "next_steps", consultId: n.consultId, from: n.from, pending: n.pending, signedAt: n.signedAt.toISOString() } });
+    const at = +n.signedAt;
+    const signedAt = n.signedAt.toISOString();
+    if (n.seenAsk) ranked.push({ rank: RANK.next_steps, urgent: false, at, encounterId: null, item: { kind: "specialist_seen", consultId: n.consultId, ...n.seenAsk } });
+    if (n.sameDay) {
+      ranked.push({ rank: RANK.seen_today, urgent: true, at, encounterId: null, item: { kind: "seen_today", consultId: n.consultId, from: n.from, specialty: n.sameDay.specialty, place: n.sameDay.place, signedAt } });
+      replaced.add(n.consultId);
+    } else if (n.setUp === false) {
+      ranked.push({ rank: RANK.plan_setup, urgent: false, at, encounterId: null, item: { kind: "plan_setup", consultId: n.consultId, from: n.from, signedAt } });
+      replaced.add(n.consultId);
+    } else if (n.todo) {
+      ranked.push({ rank: RANK.next_steps, urgent: false, at, encounterId: null, item: { kind: "todo", consultId: n.consultId, from: n.from, line: n.todo, signedAt } });
+    }
   }
+  for (let i = ranked.length - 1; i >= 0; i--) if (ranked[i].item.kind === "summary" && replaced.has((ranked[i].item as { consultId: string }).consultId)) ranked.splice(i, 1);
   ranked.sort((a, b) => a.rank - b.rank || Number(b.urgent) - Number(a.urgent) || b.at - a.at);
   return {
     items: ranked.map((r) => r.item),
