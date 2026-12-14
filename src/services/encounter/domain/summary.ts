@@ -2,6 +2,7 @@ import type { SameDayAdvice } from "./sameDay";
 import { OwnDataBlock, renderOwnData } from "./context";
 import { regionsKey, regionsLine } from "./bodyRegions";
 import { ownQuestions } from "./ownQuestions";
+import { declinedLines } from "./redflags";
 import { EncounterState, Protocol, Slot } from "./types";
 
 /**
@@ -59,7 +60,7 @@ export const flagLines = (state: EncounterState): string[] =>
     (f) =>
       `Rule that fired: ${f.ruleId} (${f.level === "EMERGENCY" ? "emergency" : "same day"}) — "${f.criterion}" (${f.source.org}, ${f.source.year}). Patient's matching answers: ${
         f.matched?.length ? f.matched.join("; ") : "their own words (text screen)"
-      }.`
+      }.${f.confirmed ? ` Asked to confirm, they answered ${f.confirmed === "yes" ? "Yes" : "Not sure"}.` : ""}`
   );
 
 /**
@@ -90,6 +91,14 @@ export const handout = (
     out.push("");
     out.push("RULES THAT FIRED");
     for (const line of flagLines(state)) out.push(`- ${line}`);
+  }
+
+  // Dec 14 2026: a warning-sign answer they were asked to confirm and said No to (no rule fired).
+  const declined = declinedLines(state);
+  if (declined.length) {
+    out.push("");
+    out.push("ASKED TO CONFIRM — PATIENT SAID NO");
+    for (const d of declined) out.push(`- Patient said no to: ${d.line} (${d.ruleId}, not raised)`);
   }
 
   if (sameDay.length) {

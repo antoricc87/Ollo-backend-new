@@ -129,7 +129,9 @@ export const PROTOCOLS: Protocol[] = [
     slots: tail(
       associated(
         "Is any of this happening as well?",
-        "Came on like a thunderclap",
+        // Dec 14 2026: was "Came on like a thunderclap" — read as "a bad headache" (a 4-day headache tapped it).
+        // The old label still matches in redflags.ts, so stored answers map.
+        "Sudden and the worst headache of my life — full strength within a minute",
         "Fever and a stiff neck",
         "Change in my vision",
         "Weakness or numbness on one side",

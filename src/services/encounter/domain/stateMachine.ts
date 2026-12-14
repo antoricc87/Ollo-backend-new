@@ -1,4 +1,4 @@
-import { evaluate, highestLevel } from "./redflags";
+import { evaluate, highestLevel, isConfirmKey, pendingConfirm } from "./redflags";
 import { requiredSlots } from "./protocols";
 import { EncounterState, Phase, Protocol, Slot, SlotValue, TrippedFlag } from "./types";
 
@@ -34,7 +34,7 @@ const isAnswered = (state: EncounterState, key: string): boolean => {
 /** Asked once and skipped counts as done — we don't badger. */
 const isSettled = (state: EncounterState, key: string): boolean => isAnswered(state, key) || state.askedKeys.indexOf(key) >= 0;
 
-const isSafety = (s: Slot) => SAFETY_SLOT_KEYS.indexOf(s.key) >= 0;
+const isSafety = (s: Slot) => SAFETY_SLOT_KEYS.indexOf(s.key) >= 0 || isConfirmKey(s.key);
 
 /** The warning-sign question. The one slot that is never settled by anything but one of its own options. */
 export const isSafetySlot = isSafety;
@@ -49,6 +49,9 @@ export type Step =
  */
 export const nextStep = (state: EncounterState, protocol: Protocol): Step => {
   if (shouldHalt(state.redFlags)) return { kind: "done", phase: "ROUTE" };
+  // Dec 14 2026: an answer that needs confirming is asked about next, before anything else (even past the turn cap).
+  const confirm = pendingConfirm(state);
+  if (confirm) return { kind: "ask", slot: confirm.slot, phase: "SAFETY_SCREEN" };
   if (state.turns >= MAX_TURNS) return { kind: "done", phase: "RECAP" };
 
   const pending = (pred: (s: Slot) => boolean) => protocol.slots.filter((s) => pred(s) && !isSettled(state, s.key))[0];

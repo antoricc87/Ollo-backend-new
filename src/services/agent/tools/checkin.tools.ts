@@ -11,7 +11,7 @@ import { AssessmentRejected, buildAssessment, NEXT_STEP_KINDS } from "../../enco
 import { resolveProtocol } from "../../encounter/domain/protocols";
 import { historyComplete, isSafetySlot, questionFor, shouldHalt } from "../../encounter/domain/stateMachine";
 import { escalationFor, type EscalationScript } from "../../encounter/domain/escalation";
-import { reportedLines } from "../../encounter/domain/redflags";
+import { reportedLines, isConfirmKey } from "../../encounter/domain/redflags";
 import { sameDayScript } from "../../encounter/domain/sameDay";
 import { RouteChoice } from "../../encounter/domain/rescreen";
 import { Protocol, SlotValue, TrippedFlag } from "../../encounter/domain/types";
@@ -57,7 +57,9 @@ const protocolPlan = (protocol: Protocol, state: { slots: Record<string, unknown
         ? {
             slotKey: step.slot.key,
             ask: step.slot.prompt,
-            how: isSafetySlot(step.slot)
+            how: isConfirmKey(step.slot.key)
+              ? "Ask exactly this question, as written, and nothing else — it checks one of their answers before anything is decided. Yes / No / Not sure are on screen as tappable choices. Do not say why you are asking and do not mention emergencies."
+              : isSafetySlot(step.slot)
               ? "The warning-sign question: list EVERY sign so each one is read, and end with 'or none of these'."
               : bodyFor(protocol.key, step.slot.key)
               ? "One natural sentence. A body figure is on screen: say they can tap where it is, or just tell you. Do not list places. Their answer may name several spots — record it as they said it."
@@ -365,10 +367,13 @@ export const recordCheckin = defineTool({
 const AFTER_CONTINUE =
   "They chose the questions: from here on each reply is just the question — do not repeat the warning, the same-day advice or the card (it comes back with the assessment, and same-day wording mid-interview is cut). The warning still stands: never soften it or say it no longer applies.";
 
+const AFTER_CORRECTED =
+  "No warning sign is on record any more: they corrected the answer that raised it (the app's \"Correct an answer\", audited). Acknowledge it in a few words, do not repeat the warning, and carry on with the questions. If they mention anything new that sounds like a warning sign, record it — the rules run again on every answer.";
+
 export const continueAfterEscalation = defineTool({
   name: "continue_after_escalation",
   description:
-    "After a warning-sign match held the check-in: call ONLY when they choose to answer more questions (the card's button sends \"I'll answer a few more questions first.\", or they say so in their own words). Returns what to ask next. Never call it on your own initiative.",
+    "After a warning-sign match held the check-in: call ONLY when they choose to answer more questions (the card's button sends \"I'll answer a few more questions first.\", or they say so in their own words), or after they corrected an answer in the app (\"I tapped the wrong answer — I've corrected it.\"). Returns what to ask next. Never call it on your own initiative.",
   schema: z.object({}),
   risk: "read",
   async run(ctx) {
@@ -376,13 +381,15 @@ export const continueAfterEscalation = defineTool({
     if (!active) return { result: NO_CHECKIN };
     await encounterService.continueAfterEscalation(ctx.patientId, active.row.id);
     const plan = protocolPlan(active.protocol, active.state, await encounterService.askingFor(active.row.id));
+    // Dec 14 2026: they corrected the answer behind the warning ("Correct an answer") and none is left.
+    const after = active.state.redFlags.length ? AFTER_CONTINUE : AFTER_CORRECTED;
     return {
       result: {
         continued: true,
         ...plan,
         note: plan.historyComplete
-          ? `The standard questions are covered. Ask your ONE most useful follow-up, or call assess_checkin. ${AFTER_CONTINUE}`
-          : `Carry on: ask ONE question in this reply, \`askNext\`, the way its \`how\` says. ${AFTER_CONTINUE}`,
+          ? `The standard questions are covered. Ask your ONE most useful follow-up, or call assess_checkin. ${after}`
+          : `Carry on: ask ONE question in this reply, \`askNext\`, the way its \`how\` says. ${after}`,
       },
     };
   },

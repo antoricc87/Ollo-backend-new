@@ -1,5 +1,5 @@
 import { REGIONS, Region, emergencyNumbersLine } from "../../agent/safety/policy";
-import { doctorWatchLines, reportedLines } from "./redflags";
+import { doctorWatchLines, reportedLines, RULES } from "./redflags";
 import { RedFlagLevel, TrippedFlag } from "./types";
 
 /**
@@ -30,6 +30,12 @@ export type EscalationScript = {
   action: string;
   /** The small print under the buttons (same-day only): when to use urgent care or emergency services instead. */
   footnote: string | null;
+  /**
+   * "Correct an answer" (Dec 14 2026): the tapped answers behind this card the
+   * patient may say were a mistake — a listed rule only (never typed words, a
+   * doctor's warning sign, or a crisis). The endpoint checks again.
+   */
+  correctable?: { ruleId: string; answers: string[] }[];
 };
 
 /** Same-day level, everywhere it is shown (escalation, assessment, the model's own advice). */
@@ -37,6 +43,12 @@ export const SAME_DAY_TITLE = "Let's get this checked today";
 export const SAME_DAY_ACTION = "An Ollo doctor can look at what you've told me now, or contact your own doctor today. I'll keep everything ready to hand over.";
 export const sameDayFootnote = (region?: Region | null) =>
   `If it gets much worse before then, use urgent care, or call ${region ? REGIONS[region].emergencyNumber : emergencyNumbersLine(null)} in an emergency.`;
+
+/** The flags of this card a patient may correct: a table rule matched on their tapped answers. */
+export const correctableOf = (flags: TrippedFlag[]) =>
+  flags
+    .filter((f) => !f.doctorAsked && !!f.matched?.length && f.ruleId !== "mood.self_harm" && RULES.some((r) => r.id === f.ruleId))
+    .map((f) => ({ ruleId: f.ruleId, answers: f.matched ?? [] }));
 
 export const escalationFor = (flags: TrippedFlag[], region?: Region | null): EscalationScript | null => {
   if (!flags.length) return null;
@@ -67,6 +79,7 @@ export const escalationFor = (flags: TrippedFlag[], region?: Region | null): Esc
       criteria: [],
       action: `Call your local emergency number now (${numbers}) or get to the nearest emergency department. Don't drive yourself.`,
       footnote: null,
+      correctable: correctableOf(emergency),
     };
   }
 
@@ -82,6 +95,7 @@ export const escalationFor = (flags: TrippedFlag[], region?: Region | null): Esc
     criteria: [],
     action: SAME_DAY_ACTION,
     footnote: sameDayFootnote(region),
+    correctable: correctableOf(flags),
   };
 };
 

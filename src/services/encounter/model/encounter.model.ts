@@ -7,7 +7,8 @@ import { regionFromTimeZone } from "../../agent/safety/policy";
 import { classify, DIAGNOSIS_DECLINE, PROMPT_VERSION as CLASSIFY_VERSION } from "../llm/classify";
 import { fillSlot, sanitize, PROMPT_VERSION as SLOTFILL_VERSION } from "../llm/slotFill";
 import { escalationFor, NEUTRAL_CLOSE } from "../domain/escalation";
-import { doctorSignFlags, reportedLines, withFlags, withMatches } from "../domain/redflags";
+import { confirmKey, confirmSlotFor, declinedLines, doctorSignFlags, isConfirmKey, labelsOf, reportedLines, RULES, withFlags, withMatches } from "../domain/redflags";
+import { postCorrectionNote } from "../../seam/phase1/consultNote";
 import { CarePlanService } from "../../careplan/carePlan.service";
 import { ownDataBlocks } from "../domain/context";
 import { closeUnfollowed, closeVerdict, CheckinOutcome, followUpAck, followUpAsk, followUpFor, FollowUp, FOLLOW_UP_CHOICES, FOLLOW_UP_WINDOW_DAYS, CheckInRecord, nextFollowUpDay, nextAskDay } from "../domain/followUp";
@@ -15,7 +16,7 @@ import type { CheckinRow, DoctorLink } from "../../signals/domain/view";
 import moment from "moment-timezone";
 import { mergeSigns, NONE, rescreenFor, RouteChoice, ROUTE_OF, routeDecided } from "../domain/rescreen";
 import { buildPatientSnapshot } from "../../agent/context/snapshot";
-import { resolveProtocol } from "../domain/protocols";
+import { resolveProtocol, slug } from "../domain/protocols";
 import { applyAnswer, historyComplete, isSafetySlot, markAsked, nextStep, open, questionFor, shouldHalt } from "../domain/stateMachine";
 import { bookingReason, handout, recapLines } from "../domain/summary";
 import type { SameDayAdvice } from "../domain/sameDay";
@@ -435,7 +436,8 @@ class EncounterService {
 
     const state = toState(row);
     const protocol = resolveProtocol(state.complaintKey);
-    const slot = protocol.slots.find((s) => s.key === slotKey);
+    // Dec 14 2026: the confirm question of a warning-sign answer is a slot too, while its rule matches.
+    const slot = protocol.slots.find((s) => s.key === slotKey) ?? (isConfirmKey(slotKey) ? confirmSlotFor(state, slotKey) : null);
     if (!slot) throw new Error(`No question "${slotKey}" in this check-in`);
 
     let resolved: SlotValue = value !== undefined && value !== null ? sanitize(slot, value) : null;
@@ -470,6 +472,11 @@ class EncounterService {
     await persist(id, next);
     await logEvent(id, "answer", { slotKey, value: resolved, ...(ownWords ? { ownWords: true } : {}) }, slotKey, undefined, usedModel ? SLOTFILL_VERSION : undefined);
     if (next.redFlags.length > before) await logEvent(id, "red_flag", { flags: next.redFlags.slice(before) });
+    // They said No to a confirm question: no flag, and the doctor sees that they were asked.
+    if (isConfirmKey(slotKey) && resolved === "no") {
+      const d = declinedLines(next).find((x) => confirmKey(x.ruleId) === slotKey);
+      if (d) await logEvent(id, "red_flag_declined", { ruleId: d.ruleId, declined: d.line }, slotKey);
+    }
 
     return { ...view({ ...row, phase: next.phase }, next, protocol, ctx.region), unplaced: false };
   }
@@ -961,8 +968,53 @@ class EncounterService {
   }
 
   async escalationHeld(id: string): Promise<boolean> {
-    const last = await prisma.encounterEvent.findFirst({ where: { encounterId: id, kind: { in: ["escalation_hold", "escalation_continue"] } }, orderBy: { seq: "desc" }, select: { kind: true } });
+    // escalation_lifted (Dec 14 2026): the patient corrected the answer that raised the last flag.
+    const last = await prisma.encounterEvent.findFirst({ where: { encounterId: id, kind: { in: ["escalation_hold", "escalation_continue", "escalation_lifted"] } }, orderBy: { seq: "desc" }, select: { kind: true } });
     return last?.kind === "escalation_hold";
+  }
+
+  /**
+   * "CORRECT AN ANSWER" (Dec 14 2026). The patient says a warning-sign answer
+   * was a mistake. Only their own check-in (patientId scope), only an answer
+   * to a listed question (a rule of the table — never their typed words, a
+   * doctor's warning sign, or the self-harm question), only on the day the
+   * flag was raised (their time zone), and never on a check-in that halted
+   * for a crisis. Removes the answer's labels from the slot (so the next
+   * answer cannot re-raise it), drops the flag, lifts the hold when no flag
+   * remains, audits it, and tells the doctor when one already has it.
+   */
+  async correctFlag(patientId: string, id: string, ruleId: string, now = new Date()) {
+    const row = await prisma.encounter.findFirst({ where: { id, patientId } });
+    if (!row) return null;
+    const state = toState(row);
+    const fail = (status: number, message: string) => Object.assign(new Error(message), { status });
+    if (shouldHalt(state.redFlags)) throw fail(409, "This check-in can't be changed");
+    const flag = state.redFlags.find((f) => f.ruleId === ruleId);
+    const rule = RULES.find((r) => r.id === ruleId);
+    if (!flag) throw fail(404, "That answer isn't flagged");
+    if (!rule || rule.id === "mood.self_harm") throw fail(400, "This one can't be corrected here");
+    const raised = await prisma.encounterEvent.findMany({ where: { encounterId: id, kind: "red_flag" }, orderBy: { seq: "desc" }, select: { payload: true, createdAt: true } });
+    const at = raised.find((e) => ((e.payload as any)?.flags ?? []).some((f: any) => f?.ruleId === ruleId))?.createdAt ?? row.createdAt;
+    const tz = (await prisma.patient.findUnique({ where: { id: patientId }, select: { timeZone: true } }))?.timeZone || "UTC";
+    if (moment(at).tz(tz).format("YYYY-MM-DD") !== moment(now).tz(tz).format("YYYY-MM-DD")) throw fail(409, "Answers can only be corrected on the day they were given");
+
+    const original = flag.matched ?? [];
+    const drop = new Set(labelsOf(rule).map(slug));
+    const v = state.slots[rule.slotKey];
+    const kept = Array.isArray(v) ? v.filter((x) => !drop.has(String(x))) : v !== null && v !== undefined && drop.has(String(v)) ? null : v;
+    const protocol = resolveProtocol(state.complaintKey);
+    const cleared: EncounterState = { ...state, slots: { ...state.slots, [rule.slotKey]: kept as SlotValue }, redFlags: state.redFlags.filter((f) => f.ruleId !== ruleId) };
+    const next = { ...cleared, phase: nextStep(cleared, protocol).phase };
+    await persist(id, next);
+    await logEvent(id, "red_flag_corrected", { ruleId, original, at: now.toISOString() }, rule.slotKey);
+    if (!next.redFlags.length && (await this.escalationHeld(id))) await logEvent(id, "escalation_lifted", { ruleId });
+
+    // A doctor already has the check-in: say so in the consult thread (Ollo's SYSTEM line, not theirs).
+    const consult = await prisma.consultRequest.findFirst({ where: { encounterId: id, patientId, claimedById: { not: null }, status: { in: ["CLAIMED", "IN_VISIT"] } }, orderBy: { createdAt: "desc" }, select: { id: true } });
+    if (consult) await postCorrectionNote(consult.id, `Patient corrected an answer: "${original.join("; ") || ruleId}" was a mistake (${now.toISOString().slice(0, 16).replace("T", " ")} UTC). The warning sign it raised was cleared${next.redFlags.length ? "; other warning signs remain" : ""}.`);
+
+    const ctx = await patientContext(patientId);
+    return view({ ...row, phase: next.phase }, next, protocol, ctx.region);
   }
 
   /**

@@ -12,6 +12,9 @@
  * it out of the SOAP chat lines. One per consult (checked before writing).
  */
 import type { ConsultMessage, ConsultUrgency, Prisma } from "@prisma/client";
+import prisma from "../../../utility/prismaClient";
+import { emitConsultMessage } from "../../realtime/consultRealtime";
+import { emitSeamEvent, kickSeamWebhookSender } from "../events/seamEvents";
 
 /** "Dr. Rossi" — the name the app uses for the claimer (last word of the name). */
 export const doctorShort = (c: { firstName?: string | null; lastName?: string | null } | null | undefined) => {
@@ -44,9 +47,33 @@ export const postClaimNote = async (
   urgency: ConsultUrgency
 ): Promise<ConsultMessage | null> => {
   // Call lines are SYSTEM too (they carry a callId); the claim note is the one without.
-  const existing = await tx.consultMessage.findFirst({ where: { consultId, senderType: "SYSTEM", callId: null }, select: { id: true } });
+  // Other SYSTEM lines without a call (e.g. "Patient corrected an answer", Dec 14 2026) are not the claim note.
+  const existing = await tx.consultMessage.findFirst({ where: { consultId, senderType: "SYSTEM", callId: null, OR: [{ systemKind: "claim" }, { systemKind: null }] }, select: { id: true } });
   if (existing) return null;
   const doc = await tx.clinician.findUnique({ where: { id: clinicianId }, select: { firstName: true, lastName: true } });
   // senderId = the consult (the sender is Ollo, not a person).
   return tx.consultMessage.create({ data: { consultId, senderType: "SYSTEM", senderId: consultId, systemKind: "claim", content: claimNoteText(doctorShort(doc), urgency) } });
+};
+
+/**
+ * "Patient corrected an answer" (Dec 14 2026): an Ollo SYSTEM line in the
+ * consult's thread when the patient clears a warning-sign answer after a
+ * doctor has the check-in. Live to the patient; `consult.message` (ids only)
+ * refreshes the doctor's screen. A failure is logged, never thrown — the
+ * correction itself is already recorded on the check-in.
+ */
+export const postCorrectionNote = async (consultId: string, content: string) => {
+  try {
+    const m = await prisma.$transaction(async (tx) => {
+      const created = await tx.consultMessage.create({ data: { consultId, senderType: "SYSTEM", senderId: consultId, systemKind: "answer_corrected", content } });
+      await emitSeamEvent("consult.message", { consultId, messageId: created.id }, tx);
+      return created;
+    });
+    kickSeamWebhookSender();
+    emitConsultMessage(consultId, { id: m.id, from: m.senderType, content: m.content, createdAt: m.createdAt.toISOString(), readAt: null, kind: "answer_corrected" });
+    return m;
+  } catch (e) {
+    console.warn("[consults] correction note failed", (e as Error)?.message);
+    return null;
+  }
 };

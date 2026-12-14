@@ -1,7 +1,7 @@
 import { detectRedFlag } from "../../agent/safety/redFlags";
 import { slug } from "./protocols";
 import { matchWarningSigns } from "../../careplan/carePlan.domain";
-import { EncounterState, PanelSource, RedFlagLevel, TrippedFlag } from "./types";
+import { EncounterState, PanelSource, RedFlagLevel, Slot, TrippedFlag } from "./types";
 
 /**
  * The safety net. Deterministic, evaluated on EVERY turn, and one-way: these
@@ -37,9 +37,27 @@ export type RedFlagRule = {
   slotKey: string;
   /** Any one of these option LABELS trips the rule. Matched by slug, so they must exist in the protocol. */
   labels: string[];
+  /** Labels the protocol no longer shows (renamed) that still match, so stored answers and flags map. */
+  legacy?: string[];
   criterion: string;
   source: PanelSource;
+  /**
+   * CONFIRM (Dec 14 2026) — for answers that are easy to tap by mistake. When
+   * every label the patient picked for this rule is in `labels`, the flag is
+   * not raised yet: Ollie asks `prompt` next (Yes / No / Not sure, a single
+   * question that nothing can skip). Yes → the flag, exactly as before. Not
+   * sure → the flag (safety default). No → no flag; the handout says "Patient
+   * said no to: <declined>". Any other label of the rule still fires at once.
+   * Nothing else — not the timing, not a model — can downgrade it.
+   */
+  confirm?: { labels: string[]; prompt: string; declined: string };
 };
+
+/** The confirm question's answers (slugs: yes / no / not_sure). */
+export const CONFIRM_OPTIONS = ["Yes", "No", "Not sure"];
+const THUNDERCLAP = "Sudden and the worst headache of my life — full strength within a minute";
+/** The label before Dec 14 2026 — kept so stored answers and flags still map. */
+const THUNDERCLAP_OLD = "Came on like a thunderclap";
 
 export const RULES: RedFlagRule[] = [
   {
@@ -68,6 +86,7 @@ export const RULES: RedFlagRule[] = [
     labels: ["Suddenly, within minutes"],
     criterion: "Breathlessness that comes on suddenly, within minutes, is a reason to call emergency services.",
     source: NHS,
+    confirm: { labels: ["Suddenly, within minutes"], prompt: "Did it come on within a few minutes, while you were resting or doing something light?", declined: "came on within a few minutes, at rest or doing something light" },
   },
   {
     id: "breath.haemoptysis",
@@ -83,9 +102,12 @@ export const RULES: RedFlagRule[] = [
     level: "EMERGENCY",
     complaint: "headache",
     slotKey: "associated",
-    labels: ["Came on like a thunderclap", "Weakness or numbness on one side", "Confusion", "Rash that doesn't fade when pressed"],
+    labels: [THUNDERCLAP, "Weakness or numbness on one side", "Confusion", "Rash that doesn't fade when pressed"],
+    legacy: [THUNDERCLAP_OLD],
     criterion: "A headache that peaks within seconds, or comes with one-sided weakness, confusion, or a rash that does not fade under pressure, is a reason to call emergency services.",
     source: NHS,
+    // Only the sudden-onset answer is confirmed; weakness / confusion / rash stay immediate.
+    confirm: { labels: [THUNDERCLAP, THUNDERCLAP_OLD], prompt: "Did it hit full strength within a minute, like being struck on the head?", declined: "full strength within a minute" },
   },
   {
     id: "head.meningism",
@@ -206,9 +228,30 @@ const asArray = (v: unknown): string[] => (Array.isArray(v) ? v.map(String) : v 
 const toFlag = (r: RedFlagRule, matched: string[]): TrippedFlag => ({ ruleId: r.id, level: r.level, criterion: r.criterion, source: r.source, matched });
 
 /** The rule's labels the patient picked (matching itself is unchanged: any one fires it). */
+export const labelsOf = (rule: RedFlagRule) => [...rule.labels, ...(rule.legacy ?? [])];
 const matchesOf = (rule: RedFlagRule, state: EncounterState): string[] => {
   const answered = asArray(state.slots[rule.slotKey]);
-  return rule.labels.filter((l) => answered.indexOf(slug(l)) >= 0);
+  return labelsOf(rule).filter((l) => answered.indexOf(slug(l)) >= 0);
+};
+
+/** The slot that holds the answer to a rule's confirm question. */
+export const confirmKey = (ruleId: string) => `confirm_${ruleId.replace(/[^a-z0-9]+/gi, "_")}`;
+export const isConfirmKey = (key: string) => key.indexOf("confirm_") === 0;
+
+/** The confirm question as a slot (single choice, required, part of the safety screen). */
+export const confirmSlot = (rule: RedFlagRule): Slot => ({
+  key: confirmKey(rule.id),
+  kind: "single",
+  prompt: rule.confirm!.prompt,
+  required: true,
+  options: CONFIRM_OPTIONS.map((l) => ({ value: slug(l), label: l })),
+});
+
+/** Every label the patient picked for the rule is one that needs confirming (none fires on its own). */
+const onlyToConfirm = (rule: RedFlagRule, matched: string[]) => !!rule.confirm && matched.every((l) => rule.confirm!.labels.indexOf(l) >= 0);
+const confirmAnswer = (rule: RedFlagRule, state: EncounterState): string | null => {
+  const v = state.slots[confirmKey(rule.id)];
+  return typeof v === "string" && v ? v : null;
 };
 
 /** Structured pass: which rules the currently answered slots trip. */
@@ -217,10 +260,42 @@ export const evaluateSlots = (state: EncounterState): TrippedFlag[] => {
   for (const rule of RULES) {
     if (rule.complaint && rule.complaint !== state.complaintKey) continue;
     const matched = matchesOf(rule, state);
-    if (matched.length) out.push(toFlag(rule, matched));
+    if (!matched.length) continue;
+    if (onlyToConfirm(rule, matched)) {
+      const a = confirmAnswer(rule, state);
+      // Unanswered: not yet (the confirm question is asked next). No: not raised. Yes / anything else: raised.
+      if (a === null || a === "no") continue;
+      out.push({ ...toFlag(rule, matched), confirmed: a === "yes" ? "yes" : "not_sure" });
+      continue;
+    }
+    out.push(toFlag(rule, matched));
   }
   return out;
 };
+
+/** A confirm question waiting for its answer: the rule matched on confirm-only labels and nothing has answered it. */
+export const pendingConfirm = (state: EncounterState): { rule: RedFlagRule; slot: Slot } | null => {
+  for (const rule of RULES) {
+    if (!rule.confirm || (rule.complaint && rule.complaint !== state.complaintKey)) continue;
+    if (state.redFlags.some((f) => f.ruleId === rule.id)) continue;
+    const matched = matchesOf(rule, state);
+    if (matched.length && onlyToConfirm(rule, matched) && confirmAnswer(rule, state) === null) return { rule, slot: confirmSlot(rule) };
+  }
+  return null;
+};
+
+/** The confirm slot for a key, while its rule still matches (an answer to anything else is refused). */
+export const confirmSlotFor = (state: EncounterState, key: string): Slot | null => {
+  const rule = RULES.find((r) => r.confirm && confirmKey(r.id) === key && (!r.complaint || r.complaint === state.complaintKey));
+  return rule && matchesOf(rule, state).length ? confirmSlot(rule) : null;
+};
+
+/** "full strength within a minute" — the confirm questions the patient answered No to (handout). */
+export const declinedLines = (state: EncounterState): { ruleId: string; line: string }[] =>
+  RULES.filter((r) => r.confirm && (!r.complaint || r.complaint === state.complaintKey) && state.slots[confirmKey(r.id)] === "no" && matchesOf(r, state).length).map((r) => ({
+    ruleId: r.id,
+    line: r.confirm!.declined,
+  }));
 
 /** Flags stored before Dec 9 2026 carry no `matched`: read it back from the slots that fired them. */
 export const withMatches = (flags: TrippedFlag[], state: Pick<EncounterState, "slots" | "complaintKey">): TrippedFlag[] =>

@@ -123,6 +123,22 @@ class EncounterHandler {
     }
   }
 
+  /** "Correct an answer" (Dec 14 2026): the patient clears a warning-sign answer they gave by mistake. Own check-in only. */
+  async correctFlag(request: any, response: Response) {
+    const { id } = request.user;
+    const ruleId = typeof request.body?.ruleId === "string" ? request.body.ruleId.trim().slice(0, 80) : "";
+    if (!ruleId) return response.status(400).json(Util.error({}, "ruleId is required"));
+    try {
+      const result = await EncounterService.correctFlag(id, request.params.encounterId, ruleId);
+      if (!result) return response.status(404).json(Util.error({}, "Check-in not found"));
+      return response.status(200).json(Util.success(result, "Answer corrected"));
+    } catch (error: any) {
+      if (error?.status) return response.status(error.status).json(Util.error({}, error.message));
+      console.error("Error correcting a check-in answer", error);
+      return response.status(500).json(Util.error({}, "Could not correct the answer"));
+    }
+  }
+
   /** End tapped in the app: pauses the check-in (answers kept) rather than closing it. */
   async pause(request: any, response: Response) {
     const { id } = request.user;

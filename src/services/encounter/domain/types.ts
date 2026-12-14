@@ -58,6 +58,8 @@ export type TrippedFlag = {
   matched?: string[];
   /** A warning sign the patient's own doctor gave at a recent visit (Dec 10 2026): the patient is told who asked them to watch for it. */
   doctorAsked?: { from: string; about: string | null; sign: string };
+  /** Dec 14 2026: a rule with a confirm question fired after this answer to it ("yes", or "not_sure" — the safety default). */
+  confirmed?: "yes" | "not_sure";
 };
 
 export type Phase =

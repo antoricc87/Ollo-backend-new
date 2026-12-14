@@ -136,7 +136,7 @@ describe("claim (#9)", () => {
     const { postClaimNote } = require("../../src/services/seam/phase1/consultNote");
     mockPrisma.consultMessage.findFirst.mockResolvedValueOnce({ id: "m-sys" });
     expect(await postClaimNote(mockPrisma, "c-1", "cl-1", "URGENT")).toBeNull();
-    expect(mockPrisma.consultMessage.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { consultId: "c-1", senderType: "SYSTEM", callId: null } }));
+    expect(mockPrisma.consultMessage.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ consultId: "c-1", senderType: "SYSTEM", callId: null }) }));
     expect(mockPrisma.consultMessage.create).not.toHaveBeenCalled();
   });
 
