@@ -21,7 +21,7 @@ import { checkinModeFor, CheckinMode } from "../encounter/domain/mode";
 import encounterService, { CheckinThreadView } from "../encounter/model/encounter.model";
 import { historyComplete } from "../encounter/domain/stateMachine";
 import { turnEndNudge } from "./turnChecks";
-import { deferredSameDay, sameDayTurn } from "./sameDayCard";
+import { deferredSameDay, pendingConfirmFor, sameDayTurn } from "./sameDayCard";
 import { collapseRepeat } from "../encounter/domain/sameDay";
 import { needsConfirmation } from "../meal_analysis/mealBatch";
 
@@ -483,7 +483,10 @@ async function* runLoop(p: {
     const handoffCards: Card[] = [];
     // A same-day sign held for the assessment (finish first) is not a "missed red flag" mid-interview.
     const deferred = pinned ? [] : await deferredSameDay(patientId, threadId).catch(() => [] as string[]);
-    const recheck = (answer: string) => checkOutput(llm, p.safetyContext, answer, onRecord, { checkin, assessedConditions: mode.assessedConditions, deferredSameDay: deferred });
+    // A confirm question waiting (Dec 14 2026): asking it without urgent advice is the design, not a miss.
+    const confirming = pinned ? [] : await pendingConfirmFor(patientId, threadId).catch(() => []);
+    const recheck = (answer: string) =>
+      checkOutput(llm, p.safetyContext, answer, onRecord, { checkin, assessedConditions: mode.assessedConditions, deferredSameDay: deferred, pendingConfirm: confirming });
     // No wording passed: state what the turn read, or — having read nothing — decline.
     const lastResort = (v: SafetyVerdict): SafetyVerdict => {
       // A missed emergency is not answered with a list of lab values.

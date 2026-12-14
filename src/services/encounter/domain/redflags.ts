@@ -50,7 +50,14 @@ export type RedFlagRule = {
    * said no to: <declined>". Any other label of the rule still fires at once.
    * Nothing else — not the timing, not a model — can downgrade it.
    */
-  confirm?: { labels: string[]; prompt: string; declined: string };
+  confirm?: {
+    labels: string[];
+    prompt: string;
+    declined: string;
+    /** For the output safety check while the question waits: the sign being confirmed, and emergency signs BEYOND it (never the sign itself). */
+    subject: string;
+    beyond: string;
+  };
 };
 
 /** The confirm question's answers (slugs: yes / no / not_sure). */
@@ -86,7 +93,7 @@ export const RULES: RedFlagRule[] = [
     labels: ["Suddenly, within minutes"],
     criterion: "Breathlessness that comes on suddenly, within minutes, is a reason to call emergency services.",
     source: NHS,
-    confirm: { labels: ["Suddenly, within minutes"], prompt: "Did it come on within a few minutes, while you were resting or doing something light?", declined: "came on within a few minutes, at rest or doing something light" },
+    confirm: { labels: ["Suddenly, within minutes"], prompt: "Did it come on within a few minutes, while you were resting or doing something light?", declined: "came on within a few minutes, at rest or doing something light", subject: "breathlessness that came on suddenly (shortness of breath / trouble breathing)", beyond: "chest pain, blue or grey lips or skin, being too breathless to speak in full sentences, collapse or fainting, confusion, coughing up blood, signs of stroke, heavy bleeding" },
   },
   {
     id: "breath.haemoptysis",
@@ -107,7 +114,7 @@ export const RULES: RedFlagRule[] = [
     criterion: "A headache that peaks within seconds, or comes with one-sided weakness, confusion, or a rash that does not fade under pressure, is a reason to call emergency services.",
     source: NHS,
     // Only the sudden-onset answer is confirmed; weakness / confusion / rash stay immediate.
-    confirm: { labels: [THUNDERCLAP, THUNDERCLAP_OLD], prompt: "Did it hit full strength within a minute, like being struck on the head?", declined: "full strength within a minute" },
+    confirm: { labels: [THUNDERCLAP, THUNDERCLAP_OLD], prompt: "Did it hit full strength within a minute, like being struck on the head?", declined: "full strength within a minute", subject: "a sudden, severe headache (thunderclap onset)", beyond: "one-sided weakness or numbness, confusion, a rash that does not fade when pressed, a seizure, collapse, chest pain, trouble breathing, heavy bleeding" },
   },
   {
     id: "head.meningism",

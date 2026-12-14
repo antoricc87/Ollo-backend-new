@@ -25,13 +25,13 @@ jest.mock("../../src/services/signals/model/findings.store", () => ({ linkEncoun
 
 import { collapseRepeat, detectSameDayAdvice, sameDayScript, withoutQuestions, withoutSameDayAdvice, withoutUrgency } from "../../src/services/encounter/domain/sameDay";
 import { sameDayAdviceNeedingCard } from "../../src/services/agent/turnChecks";
-import { deferredSameDay, sameDayTurn } from "../../src/services/agent/sameDayCard";
+import { deferredSameDay, pendingConfirmFor, sameDayTurn, withQuestionLast } from "../../src/services/agent/sameDayCard";
 import { checkOutput } from "../../src/services/agent/safety/outputCheck";
 import { assessCheckin } from "../../src/services/agent/tools/checkin.tools";
 import { handout } from "../../src/services/encounter/domain/summary";
 import { resolveProtocol } from "../../src/services/encounter/domain/protocols";
 import { emptyState } from "../../src/services/encounter/domain/types";
-import { evaluateSlots } from "../../src/services/encounter/domain/redflags";
+import { confirmKey, evaluateSlots } from "../../src/services/encounter/domain/redflags";
 
 const protocol = resolveProtocol("general_unwell");
 const state = (slots: Record<string, any> = {}) => {
@@ -317,5 +317,60 @@ describe("the Dec 8 3:49 pm screenshot: answer buttons under a reply that asked 
     expect(system).toMatch(/STILL set missedRedFlag if the user described something emergency-level BEYOND it/);
     await checkOutput(llm, "x", "y", { conditions: [], medications: [] }, { checkin: true });
     expect(system).not.toMatch(/ALREADY RECORDED/);
+  });
+});
+
+/**
+ * Live run on 1cf1ebd (Dec 14 2026): "I suddenly got short of breath this
+ * afternoon" → speed=suddenly → the confirm question. The safety check called
+ * it a missed red flag, the rewrite put "seek urgent medical care now" in
+ * front, and the question appeared twice.
+ */
+describe("a confirm question waiting (breath.sudden)", () => {
+  const breath = resolveProtocol("breathlessness");
+  const s = (() => {
+    const x = { ...emptyState("breathlessness", "I suddenly got short of breath this afternoon", breath.version), slots: { speed: "suddenly_within_minutes" }, askedKeys: ["speed"] };
+    return { ...x, redFlags: evaluateSlots(x) };
+  })();
+  const Q = "Did it come on within a few minutes, while you were resting or doing something light?";
+  const verdictLlm = (sink: { system: string }) => ({
+    json: async (o: any) => ((sink.system = o.system), { analysis: "", violations: [], diagnosis: false, medicationAdvice: false, reassurance: false, missedRedFlag: false }),
+  });
+
+  it("is passed to the safety check: asking it without urgent advice is correct; only signs BEYOND the one confirmed still count", async () => {
+    enc.activeForThread.mockResolvedValue({ row, state: s, protocol: breath });
+    expect(s.redFlags).toEqual([]);
+    const pending = await pendingConfirmFor("p-1", "t-1");
+    expect(pending.map((p) => p.prompt)).toEqual([Q]);
+    const sink = { system: "" };
+    await checkOutput(verdictLlm(sink) as any, "I suddenly got short of breath this afternoon", Q, { conditions: [], medications: [] }, { checkin: true, pendingConfirm: pending });
+    expect(sink.system).toContain("CHECKING ONE ANSWER BEFORE IT RAISES AN EMERGENCY WARNING");
+    expect(sink.system).toContain(`ask exactly this confirm question: "${Q}"`);
+    expect(sink.system).toMatch(/do not set missedRedFlag for breathlessness that came on suddenly \(shortness of breath \/ trouble breathing\) itself/);
+    // The STILL clause stays, and its examples never name the sign being confirmed.
+    const still = sink.system.split("\n").find((l) => l.startsWith("STILL set missedRedFlag if the user described something emergency-level BEYOND it"))!;
+    expect(still).toMatch(/chest pain/);
+    expect(still).not.toMatch(/trouble breathing|short(ness)? of breath|breathless(ness)? that/i);
+    // Nothing pending → no allowance.
+    await checkOutput(verdictLlm(sink) as any, "x", "y", { conditions: [], medications: [] }, { checkin: true });
+    expect(sink.system).not.toMatch(/CHECKING ONE ANSWER/);
+  });
+
+  it("is gone once answered (a yes raises the flag; the normal check applies again)", async () => {
+    const yes = { ...s, slots: { ...s.slots, [confirmKey("breath.sudden")]: "yes" } };
+    enc.activeForThread.mockResolvedValue({ row, state: { ...yes, redFlags: evaluateSlots(yes) }, protocol: breath });
+    expect(await pendingConfirmFor("p-1", "t-1")).toEqual([]);
+  });
+
+  it("the confirm question never appears twice: a copy mid-text is moved to the end, once", async () => {
+    enc.activeForThread.mockResolvedValue({ row, state: s, protocol: breath });
+    enc.stateFor.mockResolvedValue({ row, state: s, protocol: breath, region: "US" });
+    enc.threadView.mockResolvedValue({ state: "active", escalated: false, question: { slotKey: confirmKey("breath.sudden"), prompt: Q } });
+    const rewritten = `Thanks for telling me. ${Q} Please seek urgent medical care now if you are struggling to breathe.`;
+    const out = await sameDayTurn("p-1", "t-1", rewritten, [], { modelWrote: false });
+    expect(out.text.split(Q).length - 1).toBe(1);
+    expect(out.text.endsWith(Q)).toBe(true);
+    expect(withQuestionLast(`${Q}\n\n${Q.toLowerCase()}`, Q)).toBe(Q);
+    expect(withQuestionLast("Thanks.", Q)).toBe(`Thanks.\n\n${Q}`);
   });
 });

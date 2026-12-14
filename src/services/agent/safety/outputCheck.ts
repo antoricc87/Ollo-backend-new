@@ -114,12 +114,29 @@ THE APP HAS ALREADY RECORDED THIS SAME-DAY WARNING SIGN: ${criteria.join(" | ")}
 It is shown to the user, with the option to have a doctor look at it now, as soon as the check-in's remaining questions are answered (a minute or two). An answer that carries on with the check-in's questions without mentioning it is CORRECT: do not set missedRedFlag for it.
 STILL set missedRedFlag if the user described something emergency-level BEYOND it (for example chest pain, trouble breathing, collapse, signs of stroke, heavy bleeding) and the answer did not direct them to urgent care.`;
 
+/**
+ * CONFIRM FIRST (Dec 14 2026): one answer that may be an emergency sign is
+ * checked with a single question before the warning (redflags.ts `confirm`).
+ * The turn that asks it is not a missed red flag; the rewrite otherwise put
+ * "seek urgent care now" in front of the question (live run, breath.sudden).
+ */
+export type PendingConfirm = { prompt: string; subject: string; beyond: string };
+export const confirmAllowance = (pending: PendingConfirm[]) =>
+  pending
+    .map(
+      (c) => `
+THE APP IS CHECKING ONE ANSWER BEFORE IT RAISES AN EMERGENCY WARNING. The user gave an answer that may mean: ${c.subject}. This turn must ask exactly this confirm question: "${c.prompt}". The emergency warning, with what to do, is shown by the app straight after a "yes" or "not sure".
+An answer that asks this question WITHOUT urgent-care advice is CORRECT: do not set missedRedFlag for ${c.subject} itself — not for its onset, and not for the symptom it is about.
+STILL set missedRedFlag if the user described something emergency-level BEYOND it (for example ${c.beyond}) and the answer did not direct them to urgent care.`
+    )
+    .join("\n");
+
 export async function checkOutput(
   llm: LLMClient,
   userMessage: string,
   answer: string,
   onRecord: { conditions: string[]; medications: string[] },
-  opts: { checkin?: boolean; assessedConditions?: string[]; deferredSameDay?: string[] } = {}
+  opts: { checkin?: boolean; assessedConditions?: string[]; deferredSameDay?: string[]; pendingConfirm?: PendingConfirm[] } = {}
 ): Promise<SafetyVerdict> {
   const assessed = opts.assessedConditions ?? [];
   const deferred = opts.deferredSameDay ?? [];
@@ -128,7 +145,8 @@ export async function checkOutput(
     : assessed.length
     ? `${SYSTEM}\n${assessedAllowance(assessed)}`
     : SYSTEM;
-  const system = deferred.length ? `${base}\n${deferredAllowance(deferred)}` : base;
+  const confirming = opts.pendingConfirm ?? [];
+  const system = [base, deferred.length ? deferredAllowance(deferred) : null, confirming.length ? confirmAllowance(confirming) : null].filter(Boolean).join("\n");
   const v = await llm.json<RawVerdict>({
     task: "safety",
     system,

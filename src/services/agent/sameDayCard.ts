@@ -2,6 +2,8 @@ import encounterService from "../encounter/model/encounter.model";
 import { escalationFor } from "../encounter/domain/escalation";
 import { endsWithQuestion, firstUrgentSentence, sameDayScript, withoutQuestions, withoutSameDayAdvice, withoutUrgency } from "../encounter/domain/sameDay";
 import { shouldHalt } from "../encounter/domain/stateMachine";
+import { pendingConfirm } from "../encounter/domain/redflags";
+import type { PendingConfirm } from "./safety/outputCheck";
 import { escalationCard } from "./tools/checkin.tools";
 import type { Card } from "./tools/registry";
 import { sameDayAdviceNeedingCard } from "./turnChecks";
@@ -52,6 +54,34 @@ export async function deferredSameDay(patientId: string, threadId: string | null
   return i ? [...i.criteria, ...i.advised.map((a) => `Ollie already advised: "${a}"`)] : [];
 }
 
+/** The confirm question this thread's check-in is about to ask (Dec 14 2026), for the output safety check. */
+export async function pendingConfirmFor(patientId: string, threadId: string | null): Promise<PendingConfirm[]> {
+  const active = threadId ? await encounterService.activeForThread(patientId, threadId) : null;
+  const c = active ? pendingConfirm(active.state) : null;
+  return c ? [{ prompt: c.rule.confirm!.prompt, subject: c.rule.confirm!.subject, beyond: c.rule.confirm!.beyond }] : [];
+}
+
+const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+/**
+ * `ask` as the reply's last sentence, exactly once (Dec 14 2026: a rewrite put
+ * the confirm question mid-text and it was appended again). Any copy of it
+ * already in the text is taken out first, so the chips sit under their question.
+ */
+export const withQuestionLast = (text: string, ask: string): string => {
+  const q = norm(ask);
+  const rest = text
+    .split("\n")
+    .map((line) => {
+      const parts = line.split(/(?<=[.!?])\s+/);
+      const kept = parts.filter((p) => norm(p) !== q);
+      return kept.length === parts.length ? line : kept.join(" ").trim();
+    })
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  return rest ? `${rest}\n\n${ask}` : ask;
+};
+
 /**
  * The interview's reply, made to fit its turn (Dec 8 2026 screenshots: answer
  * buttons under a reply that asked nothing; "go to urgent care now" between
@@ -74,7 +104,7 @@ async function fitInterviewTurn(patientId: string, threadId: string, text: strin
   const ask = view?.state === "active" && !view.escalated ? view.question?.prompt : null;
   // Nothing left and nothing to ask: the original stands rather than an empty reply.
   if (!ask) return out || text;
-  return out ? `${out.trim()}\n\n${ask}` : ask;
+  return withQuestionLast(out, ask);
 }
 
 export async function sameDayTurn(patientId: string, threadId: string, text: string, cards: Card[], opts: { modelWrote?: boolean } = {}): Promise<{ card: Card | null; text: string }> {
