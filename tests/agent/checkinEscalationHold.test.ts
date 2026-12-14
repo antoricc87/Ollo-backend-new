@@ -159,3 +159,32 @@ describe("catch-all warning-sign question", () => {
     expect(slot.options!.filter((o) => o.value === "none_of_these")).toHaveLength(1);
   });
 });
+
+/** Dec 14 2026: an optional protocol question still open comes before Ollie's own follow-ups. */
+describe("own follow-ups wait for every protocol question", () => {
+  const head = resolveProtocol("headache");
+  const hs = (slots: Record<string, any>) => {
+    const x = { ...emptyState("headache", "Headache.", head.version), slots, askedKeys: Object.keys(slots) };
+    return { ...x, redFlags: evaluateSlots(x) };
+  };
+  const requiredDone = { associated: ["none_of_these"], onset: "today", pattern: "constant", location: "one_side", character: ["throbbing"], severity: 8 };
+
+  it("required done, `worse_with` open: the note says ask askNext, not a question of your own", async () => {
+    const s = hs(requiredDone);
+    enc.activeForThread.mockResolvedValue({ row, state: s, protocol: head });
+    enc.stateFor.mockResolvedValue({ row, state: s, protocol: head, region: "US" });
+    const { result } = await run(recordCheckin, { answers: [{ slotKey: "severity", value: 8 }] });
+    expect(result.historyComplete).toBe(true);
+    expect(result.askNext).toMatchObject({ slotKey: "worse_with" });
+    expect(result.note).toMatch(/not a question of your own yet/);
+    expect(result.note).not.toMatch(/Now YOUR follow-ups/);
+  });
+
+  it("every protocol question settled: now Ollie's own follow-ups", async () => {
+    const s = hs({ ...requiredDone, worse_with: ["light"], anything_else: "no" });
+    enc.activeForThread.mockResolvedValue({ row, state: s, protocol: head });
+    enc.stateFor.mockResolvedValue({ row, state: s, protocol: head, region: "US" });
+    const { result } = await run(recordCheckin, { answers: [{ slotKey: "worse_with", value: ["light"] }] });
+    expect(result.note).toMatch(/Now YOUR follow-ups/);
+  });
+});

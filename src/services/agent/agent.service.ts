@@ -573,6 +573,9 @@ async function* runLoop(p: {
       }
     }
 
+    // Which question this reply really asked — decided from the final text, in code (Dec 14 2026). The chips follow it.
+    if (!pinned && threadId) await encounterService.recordAsked(patientId, threadId, text).catch((e) => console.error("asked record", e));
+
     const flagged = [
       verdict.diagnosis && "diagnosis",
       verdict.medicationAdvice && "medication_advice",

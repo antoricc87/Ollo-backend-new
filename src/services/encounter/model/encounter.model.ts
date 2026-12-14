@@ -1,4 +1,5 @@
-import { addOwnQuestions, OwnQuestion } from "../domain/ownQuestions";
+import { addOwnQuestions, OwnQuestion, questionAsked } from "../domain/ownQuestions";
+import { replyAsks } from "../domain/asked";
 import { bodyFor, BodyQuestion, regionsKey, regionsLine, sanitizeRegions } from "../domain/bodyRegions";
 import { EncounterRoute, EncounterStatus, EncounterTrend } from "@prisma/client";
 import prisma from "../../../utility/prismaClient";
@@ -935,7 +936,32 @@ class EncounterService {
    * choices and the tool's `askNext` both read it through `questionFor`.
    */
   async setAsking(id: string, slotKey: string | null) {
-    await logEvent(id, "asking", { slotKey }, slotKey ?? undefined);
+    await logEvent(id, "asking", { slotKey, source: "tool" }, slotKey ?? undefined);
+  }
+
+  /**
+   * After the reply is final (Dec 14 2026): which question it really asked —
+   * the pending slot when the text asks it (`replyAsks`, code, not the model's
+   * word), else null with `own: true` when it asked a question of its own (no
+   * chips under it), or `none` when it asked nothing. The latest `asking`
+   * event wins, so this is what `askingFor` and the chips read next.
+   */
+  async recordAsked(patientId: string, threadId: string, reply: string) {
+    const active = await this.activeForThread(patientId, threadId);
+    if (!active || (await this.escalationHeld(active.row.id))) return null;
+    const step = questionFor(active.state, active.protocol, await this.askingFor(active.row.id));
+    const slot = step.kind === "ask" ? step.slot : null;
+    const slotKey = slot && replyAsks(reply, slot) ? slot.key : null;
+    const asked = questionAsked(reply);
+    const payload = { slotKey, source: "reply", own: !slotKey && !!asked, none: !asked, pending: slot?.key ?? null };
+    await logEvent(active.row.id, "asking", payload, slotKey ?? undefined);
+    return payload;
+  }
+
+  /** The reply asked its own question (no protocol slot): no chips until the next turn. */
+  async askedOwn(id: string): Promise<boolean> {
+    const last = await prisma.encounterEvent.findFirst({ where: { encounterId: id, kind: "asking" }, orderBy: { seq: "desc" }, select: { payload: true } });
+    return (last?.payload as any)?.own === true;
   }
 
   /**
@@ -1122,10 +1148,10 @@ class EncounterService {
       if (Array.isArray(v)) return v.length > 0;
       return typeof v !== "string" || v.trim().length > 0;
     };
-    const required = protocol.slots.filter((s) => s.required);
     // While an escalation waits for the patient's choice, nothing is asked (and no buttons are drawn).
     const held = active ? await this.escalationHeld(row.id) : false;
-    const step = active && !held ? questionFor(state, protocol, await this.askingFor(row.id)) : null;
+    // The reply asked a question of its own: its answer is typed, no chips of another question under it (Dec 14 2026).
+    const step = active && !held && !(await this.askedOwn(row.id)) ? questionFor(state, protocol, await this.askingFor(row.id)) : null;
     const covered = !held && historyComplete(state, protocol);
     // Scoped: the thread is the one this patient's encounter lives in (found by patientId + threadId above).
     const last = covered
@@ -1137,7 +1163,8 @@ class EncounterService {
       escalated: held,
       about: protocol.title,
       state: recordState(row, !!assessed),
-      progress: { covered: required.filter((s) => answered(s.key) || state.askedKeys.indexOf(s.key) >= 0).length, total: required.length },
+      // Every protocol question, optional ones too (Dec 14 2026): "6 of 6 covered" sat above an optional question's chips.
+      progress: { covered: protocol.slots.filter((s) => answered(s.key) || state.askedKeys.indexOf(s.key) >= 0).length, total: protocol.slots.length },
       historyComplete: covered,
       canAssess: covered && !endsWithQuestion(last?.content ?? ""),
       question:

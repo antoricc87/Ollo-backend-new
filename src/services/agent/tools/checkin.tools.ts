@@ -9,7 +9,7 @@ import { defineTool } from "./registry";
 import encounterService from "../../encounter/model/encounter.model";
 import { AssessmentRejected, buildAssessment, NEXT_STEP_KINDS } from "../../encounter/domain/assessment";
 import { resolveProtocol } from "../../encounter/domain/protocols";
-import { historyComplete, isSafetySlot, questionFor, shouldHalt } from "../../encounter/domain/stateMachine";
+import { historyComplete, isSafetySlot, nextStep, questionFor, shouldHalt } from "../../encounter/domain/stateMachine";
 import { escalationFor, type EscalationScript } from "../../encounter/domain/escalation";
 import { reportedLines, isConfirmKey } from "../../encounter/domain/redflags";
 import { sameDayScript } from "../../encounter/domain/sameDay";
@@ -64,8 +64,8 @@ const protocolPlan = (protocol: Protocol, state: { slots: Record<string, unknown
               : bodyFor(protocol.key, step.slot.key)
               ? "One natural sentence. A body figure is on screen: say they can tap where it is, or just tell you. Do not list places. Their answer may name several spots — record it as they said it."
               : step.slot.options
-              ? "One natural sentence. Its options are on screen as tappable choices — do not list them."
-              : "One natural sentence.",
+              ? `Keep its own words — "${step.slot.prompt}" — you may name the symptom ("Where is the headache?") or add a short lead-in. Its options are on screen as tappable choices only when your question is this one — do not list them.`
+              : `Keep its own words — "${step.slot.prompt}" — you may name the symptom or add a short lead-in.`,
           }
         : null,
     historyComplete: historyComplete(state as any, protocol),
@@ -234,6 +234,9 @@ export const startCheckin = defineTool({
   },
 });
 
+/** A protocol question (optional ones too) still to ask: own follow-ups wait for it. */
+const protocolLeft = (a: { state: any; protocol: Protocol }) => nextStep(a.state, a.protocol).kind === "ask";
+
 export const recordCheckin = defineTool({
   name: "record_checkin",
   description:
@@ -347,7 +350,10 @@ export const recordCheckin = defineTool({
         matchedNow: flagView(newFlags),
         escalation: null,
         note: (deferred ? `${SAME_DAY_DEFERRED_NOTE} ` : "") + (historyComplete(after.state as any, after.protocol)
-          ? ownLeft > 0
+          ? protocolLeft(after)
+            ? // Dec 14 2026: an optional protocol question still open goes first — Ollie's own follow-ups come after every protocol question.
+              "The required questions are covered, but one of the standard questions is still open: ask ONE question in this reply, `askNext`, the way its `how` says — not a question of your own yet."
+            : ownLeft > 0
             ? `The standard questions are covered. Now YOUR follow-ups: you have asked ${ownCap - ownLeft} of up to ${ownCap}. Ask the ONE question a careful clinician would ask next, given where it is, how it is behaving and what is on this person's record — it must be the last sentence of your message. On their reply, record it with \`followUp: {answer}\` (the question is taken from your message). If nothing more would change what you say, call assess_checkin now instead.`
             : "Your follow-ups are used up — call assess_checkin now rather than asking anything else."
           : unplaced.length
@@ -387,7 +393,7 @@ export const continueAfterEscalation = defineTool({
       result: {
         continued: true,
         ...plan,
-        note: plan.historyComplete
+        note: plan.historyComplete && !protocolLeft(active)
           ? `The standard questions are covered. Ask your ONE most useful follow-up, or call assess_checkin. ${after}`
           : `Carry on: ask ONE question in this reply, \`askNext\`, the way its \`how\` says. ${after}`,
       },
