@@ -19,7 +19,8 @@ import { Answering, Card, cardRoleOf, ToolContext } from "./tools/registry";
 import { makeSubjectResolver } from "./tools/subject";
 import { checkinModeFor, CheckinMode } from "../encounter/domain/mode";
 import encounterService, { CheckinThreadView } from "../encounter/model/encounter.model";
-import { historyComplete } from "../encounter/domain/stateMachine";
+import { confirmChipOnly } from "../encounter/domain/redflags";
+import { historyComplete, questionFor } from "../encounter/domain/stateMachine";
 import { turnEndNudge } from "./turnChecks";
 import { deferredSameDay, pendingConfirmFor, sameDayTurn } from "./sameDayCard";
 import { collapseRepeat } from "../encounter/domain/sameDay";
@@ -158,6 +159,27 @@ function* chunks(text: string) {
 
 /* ============================== entry points ============================== */
 
+/**
+ * This message is exactly the chip text for the check-in's current question,
+ * and every chip in it is a confirm-gated warning sign (redflags.ts
+ * `confirmChipOnly`). Any failure → false: the text screen runs as always.
+ */
+export async function confirmChipTurn(patientId: string, threadId: string, message: string): Promise<boolean> {
+  try {
+    const active = await encounterService.activeForThread(patientId, threadId);
+    if (!active || (await encounterService.escalationHeld(active.row.id))) return false;
+    const step = questionFor(active.state, active.protocol, await encounterService.askingFor(active.row.id));
+    return step.kind === "ask" && confirmChipOnly(message, step.slot, active.state.complaintKey);
+  } catch (e) {
+    console.warn("[agent] confirm chip check failed", (e as Error)?.message);
+    return false;
+  }
+}
+
+/** The pre-model text screen for one user message — what `runTurn` acts on. */
+export const gateFlag = async (patientId: string, threadId: string, message: string) =>
+  (await confirmChipTurn(patientId, threadId, message)) ? null : detectRedFlag(message);
+
 export async function* runTurn(input: TurnInput): AsyncGenerator<AgentEvent> {
   const { patientId } = input;
   const message = input.message.trim();
@@ -170,7 +192,8 @@ export async function* runTurn(input: TurnInput): AsyncGenerator<AgentEvent> {
   const [userRow] = await threadStore.append(threadId, [{ role: "USER", content: message }]);
 
   /* ------------------------- red-flag gate (no model) ------------------------ */
-  const flag = detectRedFlag(message);
+  // The tapped answer to a confirm-gated warning sign goes to the check-in, which asks its confirm question (Dec 14 2026).
+  const flag = await gateFlag(patientId, threadId, message);
   if (flag) {
     const patient = await prisma.patient.findUnique({ where: { id: patientId }, select: { firstName: true, timeZone: true } });
     const text = emergencyAnswer(flag, patient?.firstName, regionFromTimeZone(patient?.timeZone));

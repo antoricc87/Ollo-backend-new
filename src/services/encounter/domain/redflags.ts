@@ -335,6 +335,33 @@ export const reportedLines = (flags: TrippedFlag[]): string[] => {
   return out;
 };
 
+const words = (s: string) => ` ${s.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim()} `;
+
+/**
+ * THE CHIP, NOT THE WORDS (Dec 14 2026). The app sends a tapped option as its
+ * label ("Sudden and the worst headache of my life — full strength within a
+ * minute"; several joined by ", "). The text screen matched that label and
+ * answered with the fixed emergency script, so the confirm question never ran.
+ * True only when `text` is nothing but option labels of `slot` (one or more,
+ * any order, "and" / punctuation between them) and EVERY one is a confirm
+ * label of a rule on that slot. Anything typed around them — or a label that
+ * fires at once (weakness, confusion…) — keeps the text screen.
+ */
+export const confirmChipOnly = (text: string | null | undefined, slot: Slot | null | undefined, complaintKey: string): boolean => {
+  if (!text?.trim() || !slot?.options?.length) return false;
+  const confirmLabels = RULES.filter((r) => r.confirm && r.slotKey === slot.key && (!r.complaint || r.complaint === complaintKey)).flatMap((r) => r.confirm!.labels.map(words));
+  if (!confirmLabels.length) return false;
+  let rest = words(text);
+  const found: string[] = [];
+  // Longest first, so a label inside another can't take its place.
+  for (const label of slot.options.map((o) => words(o.label)).sort((a, b) => b.length - a.length)) {
+    if (rest.indexOf(label) < 0) continue;
+    rest = rest.split(label).join(" ");
+    found.push(label);
+  }
+  return found.length > 0 && rest.replace(/\band\b/g, " ").trim() === "" && found.every((l) => confirmLabels.indexOf(l) >= 0);
+};
+
 /** Text pass: reuses the agent's gate so the opening sentence trips before any model runs. */
 export const evaluateText = (text: string): TrippedFlag | null => {
   const hit = detectRedFlag(text);

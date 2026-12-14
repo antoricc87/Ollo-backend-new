@@ -1,4 +1,4 @@
-import { evaluate, highestLevel, isConfirmKey, pendingConfirm } from "./redflags";
+import { confirmChipOnly, evaluate, highestLevel, isConfirmKey, pendingConfirm } from "./redflags";
 import { requiredSlots } from "./protocols";
 import { EncounterState, Phase, Protocol, Slot, SlotValue, TrippedFlag } from "./types";
 
@@ -106,7 +106,9 @@ export const applyAnswer = (
     askedKeys: state.askedKeys.indexOf(slotKey) >= 0 ? state.askedKeys : [...state.askedKeys, slotKey],
     turns: state.turns + 1,
   };
-  next.redFlags = evaluate(next, freeText);
+  // A tapped confirm label is not screened as words (Dec 14 2026): its rule asks its confirm question first.
+  const slot = protocol.slots.find((s) => s.key === slotKey);
+  next.redFlags = evaluate(next, confirmChipOnly(freeText, slot, state.complaintKey) ? undefined : freeText);
   next.phase = nextStep(next, protocol).phase;
   return next;
 };
