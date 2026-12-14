@@ -35,6 +35,17 @@ const answerText = (slot: Slot, value: unknown): string | null => {
 
 export type RecapLine = { question: string; answer: string };
 
+/** "Asked about and not reported: …" for each answered warning-sign question (the options they did not pick). */
+export const notReportedLines = (state: EncounterState, protocol: Protocol): string[] =>
+  protocol.slots
+    .filter((sl) => sl.key === "associated" && sl.kind === "multi" && Array.isArray(state.slots[sl.key]) && (state.slots[sl.key] as string[]).length)
+    .map((sl) => {
+      const picked = state.slots[sl.key] as string[];
+      const rest = (sl.options ?? []).filter((o) => o.value !== "none_of_these" && picked.indexOf(o.value) < 0).map((o) => o.label);
+      return rest.length ? `Asked about and not reported: ${rest.join("; ")}.` : null;
+    })
+    .filter((x): x is string => !!x);
+
 /** What you told me — the answered slots, in the order they were asked. */
 export const recapLines = (state: EncounterState, protocol: Protocol): RecapLine[] => {
   const lines: RecapLine[] = [];
@@ -86,6 +97,9 @@ export const handout = (
   out.push("");
   out.push("HISTORY");
   for (const line of recapLines(state, protocol)) out.push(`- ${line.question} ${line.answer}`);
+  // Pertinent negatives (Dec 14 2026): the warning signs they were shown and did not pick, named — so nobody
+  // (a clinician, the differential draft) lists them as still to ask.
+  for (const line of notReportedLines(state, protocol)) out.push(`- ${line}`);
 
   if (state.redFlags.length) {
     out.push("");

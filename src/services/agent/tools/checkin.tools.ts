@@ -12,6 +12,7 @@ import { resolveProtocol } from "../../encounter/domain/protocols";
 import { historyComplete, isSafetySlot, nextStep, questionFor, shouldHalt } from "../../encounter/domain/stateMachine";
 import { escalationFor, type EscalationScript } from "../../encounter/domain/escalation";
 import { reportedLines, isConfirmKey } from "../../encounter/domain/redflags";
+import { replyAsks } from "../../encounter/domain/asked";
 import { sameDayScript } from "../../encounter/domain/sameDay";
 import { RouteChoice } from "../../encounter/domain/rescreen";
 import { Protocol, SlotValue, TrippedFlag } from "../../encounter/domain/types";
@@ -234,6 +235,14 @@ export const startCheckin = defineTool({
   },
 });
 
+/** The open protocol question that Ollie's previous message really asked (its own wording), if any. */
+const protocolSlotAsked = async (ctx: { patientId: string; threadId: string | null }, active: { state: any; protocol: Protocol }): Promise<string | null> => {
+  const thread = ctx.threadId ? await threadStore.getWithMessages(ctx.patientId, ctx.threadId).catch(() => null) : null;
+  const previous = [...(thread?.messages ?? [])].reverse().find((m: any) => m.role === "ASSISTANT" && String(m.content ?? "").trim());
+  const open = active.protocol.slots.filter((sl) => !isSafetySlot(sl) && (active.state.slots[sl.key] === undefined || active.state.slots[sl.key] === null || (Array.isArray(active.state.slots[sl.key]) && !active.state.slots[sl.key].length)));
+  return open.find((sl) => replyAsks(previous?.content, sl))?.key ?? null;
+};
+
 /** A protocol question (optional ones too) still to ask: own follow-ups wait for it. */
 const protocolLeft = (a: { state: any; protocol: Protocol }) => nextStep(a.state, a.protocol).kind === "ask";
 
@@ -276,7 +285,14 @@ export const recordCheckin = defineTool({
     let own = { added: 0 };
     let ownNote: string | null = null;
     const followAnswer = String((input.followUp as any)?.answer ?? "").trim();
-    if (followAnswer) {
+    // Dec 14 2026: Ollie's "own" question that is really a protocol question still open ("When did the
+    // headaches first start?" while onset is open) records into that question, not beside it.
+    const duplicate = followAnswer ? await protocolSlotAsked(ctx, active) : null;
+    if (duplicate) {
+      const r = await encounterService.recordAnswers(ctx.patientId, active.row.id, [{ slotKey: duplicate, text: followAnswer }]);
+      if (r.unplaced.length) unplaced.push(...r.unplaced);
+      else own = { added: 1 };
+    } else if (followAnswer) {
       if (!historyComplete(active.state as any, active.protocol)) ownNote = "`followUp` was not stored: a standard question was still open, so that answer belongs in `answers` under its slotKey.";
       else {
         const thread = ctx.threadId ? await threadStore.getWithMessages(ctx.patientId, ctx.threadId).catch(() => null) : null;

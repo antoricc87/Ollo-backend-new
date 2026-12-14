@@ -1,5 +1,6 @@
 import { addOwnQuestions, OwnQuestion, questionAsked } from "../domain/ownQuestions";
 import { replyAsks } from "../domain/asked";
+import { ownWordsFit, TIME_EXPRESSION } from "../domain/ownWords";
 import { bodyFor, BodyQuestion, regionsKey, regionsLine, sanitizeRegions } from "../domain/bodyRegions";
 import { EncounterRoute, EncounterStatus, EncounterTrend } from "@prisma/client";
 import prisma from "../../../utility/prismaClient";
@@ -443,7 +444,8 @@ class EncounterService {
 
     let resolved: SlotValue = value !== undefined && value !== null ? sanitize(slot, value) : null;
     let usedModel = false;
-    if (resolved === null && text) {
+    // A "when" question is not mapped from words that hold no time ("I've been having headaches" is not an onset).
+    if (resolved === null && text && !(slot.key === "onset" && !TIME_EXPRESSION.test(text))) {
       resolved = await fillSlot(getLLM(), slot, text);
       usedModel = true;
     }
@@ -457,7 +459,8 @@ class EncounterService {
      * the model to ask it again (Oct 4 2026). Never for the warning-sign
      * question (only its own options can settle it) or a 0–10 scale.
      */
-    const ownWords = resolved === null && !!text?.trim() && !isSafetySlot(slot) && (slot.kind === "single" || slot.kind === "multi");
+    // …but never the opening sentence itself, and a "when" question only with a time in it (Dec 14 2026).
+    const ownWords = resolved === null && !!text?.trim() && !isSafetySlot(slot) && (slot.kind === "single" || slot.kind === "multi") && ownWordsFit(slot, text!, state.complaintText);
     if (ownWords) resolved = text!.trim().slice(0, 300);
 
     // Unplaceable answer: mark asked only if it was optional, else keep the question up.

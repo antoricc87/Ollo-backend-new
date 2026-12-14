@@ -12,7 +12,7 @@ import { SeamPatientService } from "../model/seam.model";
 import { ConsultError, ConsultService, OPEN_STATUSES } from "../phase1/consult.model";
 import { SeamCareTeamService } from "../phase1/careTeam.model";
 import { feed } from "../events/seamEvents";
-import { cleanContent, ConsultThreadService, MAX_MESSAGE_CHARS } from "../phase1/consultThread.model";
+import { cleanContent, cleanQuestion, ConsultThreadService, MAX_MESSAGE_CHARS } from "../phase1/consultThread.model";
 import { ConsultCallService } from "../phase1/consultCall.model";
 import { ConsultRecordService, type RecordInput } from "../phase1/consultRecord.model";
 
@@ -109,7 +109,7 @@ class Phase1Handler {
 
   /** #12 — the consult's conversation; the claimer only. */
   consultMessages = run("Consult messages fetch", async (req, res) => {
-    const r = await ConsultThreadService.clinicianThread(caller(req).id, String(req.params.id));
+    const r = await ConsultThreadService.clinicianThread(caller(req).id, String(req.params.id), { markRead: req.query?.markRead !== "0" });
     req.seam = { ...req.seam, patientId: r.patientId };
     res.status(200).json(Util.success(r.thread, "Messages fetched"));
   });
@@ -118,7 +118,10 @@ class Phase1Handler {
   consultSend = run("Consult message send", async (req, res) => {
     const content = cleanContent(req.body?.content);
     if (!content) return res.status(400).json(Util.error({}, `content must be 1–${MAX_MESSAGE_CHARS} characters`));
-    const r = await ConsultThreadService.clinicianSend(caller(req).id, String(req.params.id), content);
+    // Dec 14 2026: a question asked from the visit carries {questionId, options?}.
+    const question = req.body?.question === undefined || req.body?.question === null ? null : cleanQuestion(req.body.question);
+    if (req.body?.question && !question) return res.status(400).json(Util.error({}, "question must be {questionId, options?: up to 4 short answers}"));
+    const r = await ConsultThreadService.clinicianSend(caller(req).id, String(req.params.id), content, question);
     req.seam = { ...req.seam, patientId: r.patientId };
     res.status(200).json(Util.success(r.message, "Message sent"));
   });

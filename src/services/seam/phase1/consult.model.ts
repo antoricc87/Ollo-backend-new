@@ -22,7 +22,7 @@ export const CONSULT_GRANT_DAYS = 30;
 
 /** A refusal the controller maps onto an HTTP status (JSON envelope). */
 export class ConsultError extends Error {
-  constructor(public status: 403 | 404 | 409 | 502 | 503, message: string) {
+  constructor(public status: 400 | 403 | 404 | 409 | 502 | 503, message: string) {
     super(message);
   }
 }

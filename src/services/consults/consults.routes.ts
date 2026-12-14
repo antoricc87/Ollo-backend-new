@@ -80,7 +80,10 @@ export default class Routes {
     this.app.post("/api/consults/:id/messages", verifyToken, async (req: any, res: Response) => {
       const content = cleanContent(req.body?.content);
       if (!content) return res.status(400).json(Util.error({}, `Write 1–${MAX_MESSAGE_CHARS} characters`));
-      return handler("send the message", (p) => ConsultThreadService.patientSend(p, String(req.params.id), content), "Message sent")(req, res);
+      // replyTo (Dec 14 2026): the questionId of the doctor's question this answers (its card).
+      const replyTo = typeof req.body?.replyTo === "string" && /^[A-Za-z0-9_-]{6,64}$/.test(req.body.replyTo) ? req.body.replyTo : null;
+      if (req.body?.replyTo && !replyTo) return res.status(400).json(Util.error({}, "replyTo is not a question id"));
+      return handler("send the message", (p) => ConsultThreadService.patientSend(p, String(req.params.id), content, replyTo), "Message sent")(req, res);
     });
     // Join the video call the doctor started (the patient never starts one) → {call, roomUrl, token}.
     this.app.post("/api/consults/:id/call/join", verifyToken, handler("join the call", (p, req) => ConsultCallService.patientJoin(p, String(req.params.id)), "Call ready"));

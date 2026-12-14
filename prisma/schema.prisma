@@ -2115,6 +2115,13 @@ model ConsultMessage {
   /// call_started · call_ended · call_missed. One of each per call (unique).
   callId     String?
   systemKind String?
+  /// "Ask" from the visit (Dec 14 2026): a doctor message that is a question —
+  /// {questionId, options?: string[]} (≤4 quick answers). Null for ordinary lines.
+  question   Json?
+  /// A patient message answering a question through its card: that question's questionId.
+  replyTo    String?
+  /// The text red-flag screen's category when a patient message matched it (the doctor is alerted; Ollie's emergency script is not run here).
+  redFlag    String?
 
   @@unique([callId, systemKind])
   @@index([consultId, createdAt])
