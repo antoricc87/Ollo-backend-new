@@ -188,9 +188,35 @@ export class ConsultService {
     // The doctor finished the visit: the check-in it came from closes as seen by a doctor.
     if (updated.status === "DONE") await closeCheckinSeen(id);
     if (updated.status === "EXPIRED") {
-      await push({ userId: c.patientId, kind: "consult_expired", title: "No clinician was free, book a visit", body: "Open Ollo to book a visit.", route: "consults", dedupeKey: `consult:${id}:expired` });
+      // Never silent (Dec 16 2026): the request screen shows the next steps for its urgency.
+      await push({ userId: c.patientId, kind: "consult_expired", title: "No doctor was free in time", body: "Open Ollo for your next steps.", route: `consults/${id}`, dedupeKey: `consult:${id}:expired` });
     }
     return this.loadWire(id);
+  }
+
+  /**
+   * #19 (Dec 16 2026) — the clinician service's wait updates for an UNCLAIMED
+   * consult (any active clinician, like EXPIRED): `replyBy` (ROUTINE: when a
+   * doctor will reply) and a patient `notice` ("options": same-day, still
+   * looking — here are the other options; "overdue": past replyBy, still open).
+   * Only while WAITING (409 otherwise). A notice pushes the patient once (no
+   * clinical text) and reaches the open screen live.
+   */
+  static async setWait(id: string, body: { replyBy?: Date | null; notice?: "options" | "overdue" }) {
+    const c = await prisma.consultRequest.findUnique({ where: { id }, select: { id: true, patientId: true, status: true, waitNotice: true } });
+    if (!c) throw new ConsultError(404, "Consult not found");
+    const data = { ...(body.replyBy !== undefined ? { replyBy: body.replyBy } : {}), ...(body.notice ? { waitNotice: body.notice, waitNoticeAt: new Date() } : {}) };
+    const u = await prisma.consultRequest.updateMany({ where: { id, status: "WAITING" }, data });
+    if (!u.count) throw new ConsultError(409, `Cannot change the wait of a ${c.status} consult`);
+    if (body.notice && body.notice !== c.waitNotice) {
+      const copy =
+        body.notice === "options"
+          ? { title: "Still looking for a doctor", body: "Open Ollo to see your options." }
+          : { title: "A doctor hasn't replied yet", body: "Your request is still open. Open Ollo for your options." };
+      await push({ userId: c.patientId, kind: "consult_waiting", ...copy, route: `consults/${id}`, dedupeKey: `consult:${id}:${body.notice}` });
+    }
+    emitConsultStatus(id, "WAITING");
+    return { ok: true as const, patientId: c.patientId };
   }
 
   private static async loadWire(id: string) {
@@ -308,6 +334,10 @@ const patientView = (c: ConsultRequest & { claimedBy: { firstName: string; lastN
   clinicianName: c.claimedBy ? `${c.claimedBy.firstName} ${c.claimedBy.lastName}`.trim() : null,
   /** The doctor shared the finished visit (summary, note, referrals). */
   hasRecord: !!c.record,
+  /** ROUTINE: "A doctor will reply by …" (Dec 16 2026); null until the clinician service sets it. */
+  replyBy: c.replyBy ? c.replyBy.toISOString() : null,
+  /** Unclaimed and told: "options" (same-day: show urgent care / keep waiting) | "overdue" (routine: past replyBy). */
+  waitNotice: c.status === "WAITING" ? c.waitNotice ?? null : null,
   /** The doctor's messages the patient hasn't opened the chat to see (Dec 9 2026; opening the chat reads them). */
   unreadCount: c._count?.messages ?? 0,
   /**

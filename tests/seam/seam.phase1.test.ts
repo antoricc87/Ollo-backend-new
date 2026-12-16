@@ -176,7 +176,7 @@ describe("status (#10)", () => {
     const r = await ConsultService.setStatus({ ...caller, id: "anyone" }, "c-1", "EXPIRED");
     expect(mockPrisma.consultRequest.updateMany).toHaveBeenCalledWith({ where: { id: "c-1", status: { in: ["WAITING"] } }, data: { status: "EXPIRED" } });
     expect(mockPrisma.seamEvent.create).toHaveBeenCalledWith({ data: { type: "consult.status", data: { consultId: "c-1", status: "EXPIRED", visitExternalId: null } } });
-    expect(sendNow).toHaveBeenCalledWith(expect.objectContaining({ kind: "consult_expired", title: "No clinician was free, book a visit" }));
+    expect(sendNow).toHaveBeenCalledWith(expect.objectContaining({ kind: "consult_expired", title: "No doctor was free in time", route: "consults/c-1" }));
     expect(r.status).toBe("EXPIRED");
   });
 
@@ -312,5 +312,28 @@ describe("patient list: the live call (Dec 9 2026)", () => {
     const [a, b] = await PatientConsultService.list("p-1");
     expect([a.unreadCount, b.unreadCount]).toEqual([3, 0]);
     expect(mockPrisma.consultRequest.findMany.mock.calls[0][0].include._count.select.messages.where).toEqual({ senderType: "CLINICIAN", readAt: null });
+  });
+});
+
+describe("wait (#19, Dec 16 2026)", () => {
+  it("stores replyBy / the notice only while WAITING, and pushes the patient once per notice", async () => {
+    mockPrisma.consultRequest.findUnique.mockResolvedValueOnce({ id: "c-1", patientId: "p-1", status: "WAITING", waitNotice: null });
+    mockPrisma.consultRequest.updateMany.mockResolvedValueOnce({ count: 1 });
+    await expect(ConsultService.setWait("c-1", { notice: "options" })).resolves.toMatchObject({ ok: true });
+    expect(mockPrisma.consultRequest.updateMany).toHaveBeenCalledWith({ where: { id: "c-1", status: "WAITING" }, data: { waitNotice: "options", waitNoticeAt: expect.any(Date) } });
+    expect(sendNow).toHaveBeenCalledWith(expect.objectContaining({ userId: "p-1", kind: "consult_waiting", title: "Still looking for a doctor", route: "consults/c-1" }));
+
+    mockPrisma.consultRequest.findUnique.mockResolvedValueOnce({ id: "c-1", patientId: "p-1", status: "WAITING", waitNotice: "options" });
+    mockPrisma.consultRequest.updateMany.mockResolvedValueOnce({ count: 1 });
+    (sendNow as jest.Mock).mockClear();
+    await ConsultService.setWait("c-1", { notice: "options", replyBy: new Date("2026-12-17T10:00:00Z") });
+    expect(sendNow).not.toHaveBeenCalled();
+  });
+  it("409 once claimed; 404 unknown", async () => {
+    mockPrisma.consultRequest.findUnique.mockResolvedValueOnce({ id: "c-1", patientId: "p-1", status: "CLAIMED", waitNotice: null });
+    mockPrisma.consultRequest.updateMany.mockResolvedValueOnce({ count: 0 });
+    await expect(ConsultService.setWait("c-1", { notice: "overdue" })).rejects.toMatchObject({ status: 409 });
+    mockPrisma.consultRequest.findUnique.mockResolvedValueOnce(null);
+    await expect(ConsultService.setWait("nope", { replyBy: null })).rejects.toMatchObject({ status: 404 });
   });
 });

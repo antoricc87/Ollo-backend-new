@@ -181,6 +181,9 @@ export type DoctorLink = {
   /** Answered video time across its calls, in whole minutes; null = no call answered. */
   callMinutes: number | null;
   hasRecord: boolean;
+  /** Dec 16 2026: for an EXPIRED request — its urgency and when it ended (Ollie's prompt, the "no doctor took this" screen). */
+  urgency?: "URGENT" | "ROUTINE";
+  endedAt?: string | null;
 };
 
 const DOCTOR_LIVE = ["WAITING", "CLAIMED", "IN_VISIT"];
@@ -567,6 +570,8 @@ const doctorActions = (c: CheckinRow, d: DoctorLink): Action[] => {
 const checkinActions = (c: CheckinRow): Action[] => {
   if (c.doctor && withDoctor(c)) return doctorActions(c, c.doctor);
   const out: Action[] = [];
+  // Never silent (Dec 16 2026): a request no doctor took opens its "no doctor took this" screen with the next steps.
+  if (c.doctor?.status === "EXPIRED") out.push({ kind: "view_doctor_chat", label: "No doctor was free — your options", consultId: c.doctor.consultId, checkinId: c.id });
   const chat: Action | null = c.threadId ? { kind: "view_chat", label: "View chat", threadId: c.threadId, checkinId: c.id } : null;
   if ((c.state === "paused" || c.state === "active") && c.threadId)
     out.push({ kind: "continue_checkin", label: "Continue check-in", threadId: c.threadId, checkinId: c.id, prompt: c.state === "paused" ? RESUME_PROMPT : undefined });

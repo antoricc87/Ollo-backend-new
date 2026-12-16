@@ -107,6 +107,19 @@ class Phase1Handler {
     res.status(200).json(Util.success(c, "Consult updated"));
   });
 
+  /** #19 (Dec 16 2026) — reply-by and the patient's wait notice for an unclaimed consult. */
+  consultWait = run("Consult wait update", async (req, res) => {
+    const b = req.body ?? {};
+    const replyBy = b.replyBy === undefined ? undefined : b.replyBy === null ? null : new Date(String(b.replyBy));
+    if (replyBy && Number.isNaN(replyBy.getTime())) return res.status(400).json(Util.error({}, "replyBy must be an ISO time or null"));
+    const notice = b.notice === undefined ? undefined : b.notice === "options" || b.notice === "overdue" ? b.notice : null;
+    if (notice === null) return res.status(400).json(Util.error({}, 'notice must be "options" or "overdue"'));
+    if (replyBy === undefined && notice === undefined) return res.status(400).json(Util.error({}, "Nothing to change"));
+    const r = await ConsultService.setWait(String(req.params.id), { replyBy, notice });
+    req.seam = { ...req.seam, patientId: r.patientId };
+    res.status(200).json(Util.success({ ok: true }, "Consult wait updated"));
+  });
+
   /** #12 — the consult's conversation; the claimer only. */
   consultMessages = run("Consult messages fetch", async (req, res) => {
     const r = await ConsultThreadService.clinicianThread(caller(req).id, String(req.params.id), { markRead: req.query?.markRead !== "0" });

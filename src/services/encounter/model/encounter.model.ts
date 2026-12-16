@@ -1,6 +1,7 @@
 import { addOwnQuestions, OwnQuestion, questionAsked } from "../domain/ownQuestions";
 import { replyAsks } from "../domain/asked";
 import { ownWordsFit, TIME_EXPRESSION } from "../domain/ownWords";
+import type { DoctorOnCheckin } from "../../agent/prompt/system";
 import { bodyFor, BodyQuestion, regionsKey, regionsLine, sanitizeRegions } from "../domain/bodyRegions";
 import { EncounterRoute, EncounterStatus, EncounterTrend } from "@prisma/client";
 import prisma from "../../../utility/prismaClient";
@@ -195,6 +196,8 @@ const doctorLinks = async (encounterIds: string[]): Promise<Map<string, DoctorLi
       claimedById: true,
       claimedBy: { select: { lastName: true } },
       record: { select: { id: true } },
+      urgency: true,
+      updatedAt: true,
       calls: { where: { answeredAt: { not: null } }, select: { answeredAt: true, endedAt: true } },
     },
   });
@@ -210,6 +213,8 @@ const doctorLinks = async (encounterIds: string[]): Promise<Map<string, DoctorLi
       doctor: pick.claimedBy ? `Dr. ${pick.claimedBy.lastName}`.trim() : null,
       callMinutes: pick.calls.length ? Math.max(1, Math.round(ms / 60000)) : null,
       hasRecord: !!pick.record,
+      urgency: pick.urgency,
+      endedAt: pick.status === "EXPIRED" ? pick.updatedAt.toISOString() : null,
     });
   }
   return out;
@@ -727,6 +732,18 @@ class EncounterService {
    * the open consult for this check-in, or null when none could be opened
    * (an emergency outcome never becomes a consult). Unknown check-in → undefined.
    */
+  /**
+   * Their answer to "Anything changed or getting worse?" before an overnight
+   * request (Dec 16 2026), kept on the check-in's log for the doctor. undefined
+   * = not their check-in. The caller screened it (redflags `evaluateText`).
+   */
+  async noteChangedBeforeRequest(patientId: string, id: string, text: string, flag: string | null) {
+    const e = await prisma.encounter.findFirst({ where: { id, patientId }, select: { id: true } });
+    if (!e) return undefined;
+    await logEvent(id, "changed_before_request", { text, flag });
+    return true;
+  }
+
   async askOlloDoctor(patientId: string, id: string) {
     const r = await prisma.encounter.updateMany({ where: { id, patientId }, data: { route: "OLLO_DOCTOR" } });
     if (!r.count) return undefined;
@@ -760,10 +777,12 @@ class EncounterService {
         const d = links.get(r.id);
         if (!d) return null;
         if (d.status === "DONE" && r.closedAt && r.closedAt.getTime() < fresh) return null;
-        const status = d.status === "WAITING" ? "waiting" : d.status === "DONE" && d.doctor ? "done" : (d.status === "CLAIMED" || d.status === "IN_VISIT") ? "with" : null;
-        return status ? { id: r.id, about: resolveProtocol(r.complaintKey).title, doctor: d.doctor, status: status as "waiting" | "with" | "done" } : null;
+        // Dec 16 2026: a request no doctor took, for 2 days — so Ollie never says a doctor has it.
+        const expiredFresh = d.status === "EXPIRED" && !!d.endedAt && Date.now() - new Date(d.endedAt).getTime() < 2 * 86400000;
+        const status = d.status === "WAITING" ? "waiting" : d.status === "DONE" && d.doctor ? "done" : (d.status === "CLAIMED" || d.status === "IN_VISIT") ? "with" : expiredFresh ? "expired" : null;
+        return status ? { id: r.id, about: resolveProtocol(r.complaintKey).title, doctor: d.doctor, status: status as DoctorOnCheckin["status"], urgency: d.urgency } : null;
       })
-      .filter((x): x is { id: string; about: string; doctor: string | null; status: "waiting" | "with" | "done" } => !!x);
+      .filter((x): x is { id: string; about: string; doctor: string | null; status: DoctorOnCheckin["status"]; urgency: "URGENT" | "ROUTINE" | undefined } => !!x);
   }
 
   /**

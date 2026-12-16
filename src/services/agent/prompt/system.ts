@@ -274,8 +274,19 @@ ${rows.map(line).join("\n")}
  * 2026). The patient may keep talking to Ollie, but the doctor owns that
  * symptom now: Ollie neither re-assesses it nor sends it elsewhere.
  */
-export type DoctorOnCheckin = { about: string; doctor: string | null; status: "waiting" | "with" | "done" };
-const doctorSection = (rows: DoctorOnCheckin[]) => {
+export type DoctorOnCheckin = { about: string; doctor: string | null; status: "waiting" | "with" | "done" | "expired"; urgency?: "URGENT" | "ROUTINE" };
+
+/** Dec 16 2026: a request NO doctor took (expired). Ollie must not say a doctor has it, and gives the next step for its urgency. */
+const expiredSection = (rows: DoctorOnCheckin[]) =>
+  `## A doctor request that no Ollo doctor took in time
+${rows.map((r) => `- ${r.about}: ${r.urgency === "URGENT" ? "a same-day request" : "a request"} that expired unclaimed`).join("\n")}
+- Never say a doctor has it or will reply. If they bring it up, say plainly that no doctor was free in time, then the next step: ${rows.some((r) => r.urgency === "URGENT") ? "for a same-day problem, an urgent care clinic today — and if it gets worse, call 911" : "they can send it again from the request screen or book a visit"}. One line, warmly.
+- How it is now matters: if they describe something new or worse, the warning-sign rules apply as usual.`;
+
+const doctorSection = (all: DoctorOnCheckin[]) => {
+  const expired = all.filter((r) => r.status === "expired");
+  const rows = all.filter((r) => r.status !== "expired");
+  if (!rows.length) return expiredSection(expired);
   const line = (r: DoctorOnCheckin) =>
     `- ${r.about}: ${r.status === "waiting" ? "sent to an Ollo doctor, waiting for one to pick it up" : r.status === "with" ? `${r.doctor ?? "an Ollo doctor"} has it and is talking with them in the app` : `${r.doctor ?? "an Ollo doctor"} finished the visit and shared a visit summary in the app`}`;
   return `## An Ollo doctor has one of their check-ins (in this or another conversation)
@@ -283,7 +294,7 @@ ${rows.map(line).join("\n")}
 - For anything about that symptom — how it is now, what it could be, what to do, medicines — point them to the doctor: the conversation with the doctor${rows.some((r) => r.status === "done") ? ", or the visit summary," : ""} under Signals in the Health tab. One line, warmly; don't repeat it every turn.
 - Do not start a new check-in about it, do not assess it, do not record follow-ups for it, and do not offer to book or to ask a doctor — that is already done.
 - If they describe something new and worrying, the warning-sign rules still apply as usual.
-- Anything unrelated — food, sleep, training, their plan — is ordinary chat.`;
+- Anything unrelated — food, sleep, training, their plan — is ordinary chat.${expired.length ? `\n\n${expiredSection(expired)}` : ""}`;
 };
 
 export function buildSystemPrompt(input: {

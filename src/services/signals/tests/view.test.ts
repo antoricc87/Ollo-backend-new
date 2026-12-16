@@ -270,10 +270,17 @@ describe("Phase 1 · a check-in an Ollo doctor took", () => {
     expect(card.closeLabel).toMatch(/^Seen by Dr\. Rossi · video 12 min · /);
   });
 
-  it("no doctor took it (expired / cancelled): the check-in reads as before", () => {
+  it("cancelled: the check-in reads as before", () => {
+    const plain = checkinCard(checkin());
+    const cancelled = checkinCard(checkin({ doctor: doc({ status: "CANCELLED", doctor: null }) }));
+    expect(cancelled.actions).toEqual(plain.actions);
+    expect(cancelled.tags).toEqual(plain.tags);
+  });
+  it("expired (no doctor took it): never silent — its options screen first, then the check-in as before (Dec 16 2026)", () => {
     const plain = checkinCard(checkin());
     const expired = checkinCard(checkin({ doctor: doc({ status: "EXPIRED", doctor: null }) }));
-    expect(expired.actions).toEqual(plain.actions);
+    expect(expired.actions[0]).toMatchObject({ kind: "view_doctor_chat", label: "No doctor was free — your options" });
+    expect(expired.actions.slice(1)).toEqual(plain.actions);
     expect(expired.tags).toEqual(plain.tags);
   });
 });

@@ -10,6 +10,8 @@ import { ActiveCareService } from "../seam/phase1/activeCare.model";
 import prisma from "../../utility/prismaClient";
 import { parseDoc, renderPdf } from "./visitDocuments";
 import { CarePlanError, CarePlanService } from "../careplan/carePlan.service";
+import { availabilityForPatient } from "../seam/phase1/availability";
+import { evaluateText } from "../encounter/domain/redflags";
 
 /**
  * Patient consult requests (Phase 1) — patient token; identity ONLY from
@@ -37,12 +39,31 @@ export default class Routes {
   }
 
   appRoutes() {
+    // Can a doctor take a request now, and what to tell the patient (Dec 16 2026). The caller's own data only; unknown when the clinician service can't be reached.
+    this.app.get("/api/consults/availability", verifyToken, async (req: any, res: Response) => {
+      const urgency = req.query?.urgency === "URGENT" ? "URGENT" : "ROUTINE";
+      try {
+        return res.status(200).json(Util.success(await availabilityForPatient(String(req.user.id), urgency), "Availability fetched"));
+      } catch (e) {
+        console.error("consults: availability failed", e);
+        return res.status(500).json(Util.error({}, "Could not check availability"));
+      }
+    });
     // "Ask an Ollo doctor" from a check-in: idempotent (returns the open consult if there is one).
+    // `changed` (Dec 16 2026): their answer to "Anything changed or getting worse?" when the request would wait overnight —
+    // screened like anything they tell Ollie; a warning sign means 911, not a request.
     this.app.post("/api/consults", verifyToken, async (req: any, res: Response) => {
       const encounterId = typeof req.body?.encounterId === "string" ? req.body.encounterId.trim() : "";
       if (!encounterId) return res.status(400).json(Util.error({}, "encounterId is required"));
+      const changed = typeof req.body?.changed === "string" ? req.body.changed.trim().slice(0, 1000) : "";
       try {
         const patientId = String(req.user.id);
+        if (changed) {
+          const flag = evaluateText(changed);
+          const noted = await EncounterService.noteChangedBeforeRequest(patientId, encounterId, changed, flag?.ruleId ?? null);
+          if (noted === undefined) return res.status(404).json(Util.error({}, "Check-in not found"));
+          if (flag) return res.status(409).json(Util.error({ code: "emergency" }, "What you described needs emergency care now. Call 911 — don't wait for a doctor's reply."));
+        }
         const open = await EncounterService.askOlloDoctor(patientId, encounterId);
         if (open === undefined) return res.status(404).json(Util.error({}, "Check-in not found"));
         if (open === null) return res.status(422).json(Util.error({ code: "not_available" }, "A doctor request isn't available for this check-in"));

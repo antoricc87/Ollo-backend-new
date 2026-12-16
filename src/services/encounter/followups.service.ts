@@ -98,19 +98,60 @@ export const askCarePlanFollowUps = async (patientId: string, today: string) => 
   return out;
 };
 
+/**
+ * NO DOCTOR TOOK IT (Dec 16 2026). A request that EXPIRED unclaimed in the
+ * last 3 days gets ONE "How are you feeling now?" in a new Ollie conversation,
+ * on the same morning sweep (no scheduler of its own). The SYSTEM note tells
+ * Ollie what the answer leads to: worse or new → the warning-sign rules as
+ * usual; same-day request → urgent care today (911 if worse); otherwise send it
+ * again or book a visit. Marked on the consult (`followUpAskedAt`), so once only.
+ */
+export const EXPIRED_FOLLOWUP_DAYS = 3;
+export const askExpiredConsultFollowUps = async (patientId: string, now = new Date()) => {
+  const rows = await prisma.consultRequest.findMany({
+    where: { patientId, status: "EXPIRED", followUpAskedAt: null, updatedAt: { gte: new Date(now.getTime() - EXPIRED_FOLLOWUP_DAYS * 86_400_000) } },
+    orderBy: { updatedAt: "desc" },
+    select: { id: true, urgency: true },
+  });
+  const out: { consultId: string; threadId: string }[] = [];
+  for (const c of rows) {
+    // Claim it first: a second sweep never asks twice.
+    const claimed = await prisma.consultRequest.updateMany({ where: { id: c.id, followUpAskedAt: null }, data: { followUpAskedAt: now } });
+    if (!claimed.count) continue;
+    const thread = await threadStore.create(patientId, { source: "PROACTIVE", title: "Checking in" });
+    const next =
+      c.urgency === "URGENT"
+        ? "If it is the same or worse: an urgent care clinic today, and if it gets worse, call 911."
+        : "If it is the same or worse: they can send the request again from the request screen, or book a visit.";
+    await threadStore.append(thread.id, [
+      {
+        role: "SYSTEM",
+        content: `Their doctor request expired: no Ollo doctor took it in time (Dec 16 2026 rule: never silent). Ask how they are now; nothing else. ${next} If they describe something new or worse, the warning-sign rules apply as usual. If it is better, say so warmly in one line. Never say a doctor has it, never advise on treatment or medication.`,
+        meta: { expiredConsultFollowUp: { consultId: c.id } },
+      },
+      { role: "ASSISTANT", content: "No doctor was free to take your request in time — I'm sorry about that. How are you feeling now: better, about the same, or worse?", meta: { expiredConsultFollowUp: { consultId: c.id } } },
+    ]);
+    await threadStore.markUnseen(thread.id);
+    await queueNotification({ userId: patientId, kind: "checkin_followup", title: "Ollie", body: SINGLE_LINES.checkin_followup, route: `ollie?threadId=${thread.id}`, threadId: thread.id, dedupeKey: `consult_expired_followup:${c.id}`, mode: "digest" });
+    out.push({ consultId: c.id, threadId: thread.id });
+  }
+  return out;
+};
+
 export const runCheckinsFor = async (patientId: string, today?: string) => {
   const closed = await EncounterService.autoCloseFor(patientId);
   const asked = await queueDueFollowUps(patientId);
   const tz = today ? null : safeTz((await prisma.patient.findUnique({ where: { id: patientId }, select: { timeZone: true } }))?.timeZone);
   const doctorAsked = await askCarePlanFollowUps(patientId, today ?? moment().tz(tz!).format("YYYY-MM-DD"));
-  return { closed, asked: [...asked, ...doctorAsked.map((d) => ({ id: d.actionId, threadId: d.threadId, status: "queued" }))] };
+  const expiredAsked = await askExpiredConsultFollowUps(patientId);
+  return { closed, asked: [...asked, ...doctorAsked.map((d) => ({ id: d.actionId, threadId: d.threadId, status: "queued" })), ...expiredAsked.map((d) => ({ id: d.consultId, threadId: d.threadId, status: "queued" }))] };
 };
 
 /** Called once per UTC hour by the agent tick: patients whose local clock is at the scan hour. */
 export const runCheckinsDue = async (now = new Date()) => {
   const patients = await prisma.patient.findMany({
     // Also anyone with a confirmed doctor's follow-up not asked yet (Dec 10 2026).
-    where: { subAccountOf: null, OR: [{ encounters: { some: { status: { in: ["OPEN", "ABANDONED"] } } } }, { carePlanActions: { some: { type: "FOLLOW_UP", status: "DONE" } } }, { consults: { some: { status: "DONE", record: { signedAt: { gte: new Date(now.getTime() - 8 * 86_400_000) } } } } }] },
+    where: { subAccountOf: null, OR: [{ encounters: { some: { status: { in: ["OPEN", "ABANDONED"] } } } }, { carePlanActions: { some: { type: "FOLLOW_UP", status: "DONE" } } }, { consults: { some: { status: "DONE", record: { signedAt: { gte: new Date(now.getTime() - 8 * 86_400_000) } } } } }, { consults: { some: { status: "EXPIRED", followUpAskedAt: null, updatedAt: { gte: new Date(now.getTime() - EXPIRED_FOLLOWUP_DAYS * 86_400_000) } } } }] },
     select: { id: true, timeZone: true },
   });
   let closed = 0;

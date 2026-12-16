@@ -25,6 +25,7 @@ import { turnEndNudge } from "./turnChecks";
 import { deferredSameDay, pendingConfirmFor, sameDayTurn } from "./sameDayCard";
 import { collapseRepeat } from "../encounter/domain/sameDay";
 import { needsConfirmation } from "../meal_analysis/mealBatch";
+import { availabilityForPatient, type AvailabilityView } from "../seam/phase1/availability";
 
 /**
  * The agent loop, as an event stream. Two entry points share it:
@@ -282,7 +283,8 @@ async function* runLoop(p: {
   // Check-ins an Ollo doctor has: in this conversation they shape the prompt; anywhere, their follow-ups are the doctor's.
   // Patient-wide (Dec 10 2026): an open doctor case shapes every conversation, not only the one it started in.
   const doctorHas = await encounterService.withDoctor(patientId, null).catch(() => []);
-  const doctorIds = new Set(doctorHas.map((d) => d.id));
+  // An expired request (Dec 16 2026) is nobody's: its follow-ups stay Ollie's.
+  const doctorIds = new Set(doctorHas.filter((d) => d.status !== "expired").map((d) => d.id));
   const system = buildSystemPrompt({
     packs: routed.packs,
     snapshotText: renderSnapshot(snapshot),
@@ -295,7 +297,7 @@ async function* runLoop(p: {
     assessedConditions: mode.assessedConditions,
     // Patient-wide, unlike the mode: a workout asked for in another thread is shaped by the same check-in.
     trainingGate: await encounterService.trainingGate(patientId, threadId).catch(() => null),
-    doctor: doctorHas.map(({ about, doctor, status }) => ({ about, doctor, status })),
+    doctor: doctorHas.map(({ about, doctor, status, urgency }) => ({ about, doctor, status, urgency })),
     followed: (await encounterService.followed(patientId).catch(() => [])).filter((e) => !doctorIds.has(e.id)).map((e) => ({
       id: e.id,
       about: e.complaintTitle,
@@ -450,6 +452,18 @@ async function* runLoop(p: {
           else {
             askedThisTurn = true;
             modelResult = { ...base, askThis: out.question.text, note: `Ask exactly this ONE question, in your own words and one sentence — nothing else for this part of the request. When they answer, ${out.question.resumeWith}` };
+          }
+        }
+        // A doctor offer on a card (Dec 16 2026): Ollie says honestly when a doctor can reply, and the card carries the same answer.
+        if (out.ok && out.cards?.length && !p.proactive) {
+          const offer = doctorOffer(out.cards);
+          if (offer) {
+            const av = await availabilityForPatient(patientId, offer.urgency).catch(() => null);
+            if (av) {
+              offer.card.data = { ...(offer.card.data as object), availability: av, ...(av.sameDayOptions && offer.card.type === "checkin_escalation" ? { canAskDoctor: false } : {}) };
+              const base = (modelResult && typeof modelResult === "object" ? modelResult : { result: modelResult }) as Record<string, unknown>;
+              modelResult = { ...base, doctorAvailability: { state: av.state, say: av.line }, availabilityNote: availabilityNote(av) };
+            }
           }
         }
         let content = JSON.stringify(modelResult);
@@ -659,6 +673,25 @@ export async function collect(gen: AsyncGenerator<AgentEvent>) {
   const checkin = events.find((e): e is Extract<AgentEvent, { type: "checkin" }> => e.type === "checkin")?.checkin ?? null;
   return { threadId, done: done ?? null, error: error?.message ?? null, safety: safety?.verdict ?? null, checkin, events };
 }
+
+/** The card in a tool's output that offers an Ollo doctor, and the urgency of that request (escalation / same-day → URGENT). */
+export const doctorOffer = (cards: Card[]): { card: Card; urgency: "URGENT" | "ROUTINE" } | null => {
+  for (const c of cards) {
+    const d = (c.data ?? {}) as { canAskDoctor?: boolean; sameDayCard?: boolean; nextStep?: { kind?: string } };
+    if (c.type === "checkin_escalation" && d.canAskDoctor) return { card: c, urgency: "URGENT" };
+    if (c.type === "checkin_assessment" && !d.sameDayCard && (d.nextStep?.kind === "SEE_SOMEONE_TODAY" || d.nextStep?.kind === "BOOK_OLLO_DOCTOR"))
+      return { card: c, urgency: d.nextStep.kind === "SEE_SOMEONE_TODAY" ? "URGENT" : "ROUTINE" };
+  }
+  return null;
+};
+
+/** What Ollie may say about the doctor option (Dec 16 2026) — never a promise the clinic can't keep. */
+export const availabilityNote = (av: Pick<AvailabilityView, "state" | "line" | "sameDayOptions">) =>
+  av.sameDayOptions
+    ? `DOCTOR AVAILABILITY: no Ollo doctor can take this today, so the card does NOT offer one. Do not point to "Ask an Ollo doctor". Say this instead, in your words, keeping the 911 line: "${av.line}"`
+    : av.state === "unknown"
+    ? `DOCTOR AVAILABILITY: unknown right now. When you point to the doctor option, promise no reply time at all; keep "If it gets worse, call 911."`
+    : `DOCTOR AVAILABILITY: when you point to the doctor option, say how long a reply takes exactly as here and never anything faster: "${av.line}"`;
 
 export const runTurnCollect = (input: TurnInput) => collect(runTurn(input));
 export const runProactiveCollect = (input: ProactiveInput) => collect(runProactive(input));

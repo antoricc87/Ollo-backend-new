@@ -2082,6 +2082,13 @@ model ConsultRequest {
   claimedAt            DateTime?
   /// The clinician service's Visit id once the consult is in a visit.
   visitExternalId      String?
+  /// ROUTINE (Dec 16 2026): when the patient was told a doctor will reply by (set by the clinician service, seam #19).
+  replyBy              DateTime?
+  /// Unclaimed and the patient was told (seam #19): "options" (same-day: still looking, here are the other options) | "overdue" (routine: past replyBy, still open).
+  waitNotice           String?
+  waitNoticeAt         DateTime?
+  /// EXPIRED: Ollie's "How are you feeling now?" was asked (morning sweep, followups.service.ts).
+  followUpAskedAt      DateTime?
   /// The consult's own conversation (opens at claim; separate from the care-team Chat and from Ollie).
   messages             ConsultMessage[]
   /// Video calls in this consult (doctor-started; Daily rooms, media never stored).
