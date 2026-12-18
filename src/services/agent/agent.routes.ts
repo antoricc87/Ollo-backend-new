@@ -1,5 +1,9 @@
 import { verifyToken } from "../../utils/auth_token";
 import agentApi from "./controller/agent.controller";
+import Util from "../../utils/response";
+import { refreshCardLink } from "../nutrition/instacartLink";
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * Ollie agent (Aug 2026 rewrite) — patient-scoped; identity from the token only.
@@ -24,6 +28,20 @@ export default class Routes {
 
     this.app.post("/api/agent/snapshot", verifyToken, agentApi.snapshot);
     this.app.post("/api/agent/chat", verifyToken, agentApi.chat);
+    // "Shop on Instacart" (Dec 18 2026): a link for one of the caller's own grocery_list cards — rebuilt from the stored card, never from client items.
+    this.app.post("/api/agent/grocery/:listId/instacart", verifyToken, async (req: any, res: any) => {
+      const listId = String(req.params.listId ?? "");
+      if (!UUID.test(listId)) return res.status(400).json(Util.error({}, "Invalid list"));
+      try {
+        const r = await refreshCardLink(String(req.user.id), listId);
+        if (r === undefined) return res.status(404).json(Util.error({}, "Shopping list not found"));
+        if ("error" in r) return res.status(503).json(Util.error({ code: r.error }, "Instacart isn't available right now"));
+        return res.status(200).json(Util.success(r, "Instacart link ready"));
+      } catch (e) {
+        console.error("agent: instacart link failed", (e as Error)?.message);
+        return res.status(500).json(Util.error({}, "Instacart isn't available right now"));
+      }
+    });
     this.app.post("/api/agent/chat/cancel", verifyToken, agentApi.cancelTurn);
     this.app.post("/api/agent/transcribe", verifyToken, agentApi.transcribe);
     this.app.post("/api/agent/voice", verifyToken, agentApi.voice);
