@@ -19,6 +19,7 @@ import type { CheckinRow, DoctorLink } from "../../signals/domain/view";
 import moment from "moment-timezone";
 import { mergeSigns, NONE, rescreenFor, RouteChoice, ROUTE_OF, routeDecided } from "../domain/rescreen";
 import { buildPatientSnapshot } from "../../agent/context/snapshot";
+import { recentMeals, windowDays, type RecentMeal } from "../domain/recentMeals";
 import { resolveProtocol, slug } from "../domain/protocols";
 import { applyAnswer, historyComplete, isSafetySlot, markAsked, nextStep, open, questionFor, shouldHalt } from "../domain/stateMachine";
 import { bookingReason, handout, recapLines } from "../domain/summary";
@@ -545,7 +546,21 @@ class EncounterService {
           }
         : null,
       provenance: `Ollo check-in handout (protocol ${row.complaintKey} v${row.protocolVersion}), built by code from the patient's answers and record; not a diagnosis.`,
+      // Dec 19 2026: meals logged in the 24 h before the check-in, for the differential only — NOT in `lines`.
+      recentMeals: await this.recentMealsFor(row.patientId, row.createdAt, built.snapshot).catch(() => [] as RecentMeal[]),
     };
+  }
+
+  /** Food data only: logged meals in the 24 h before the check-in, matched against the patient's allergies (record + food). */
+  private async recentMealsFor(patientId: string, checkInAt: Date, snapshot: { timeZone: string; records: { allergies: string[] }; nutrition: { foodAllergies: string[] } } | null): Promise<RecentMeal[]> {
+    const tz = snapshot?.timeZone || "UTC";
+    const { from, dayAfter } = windowDays(checkInAt, tz);
+    const days = await prisma.dailyFood.findMany({
+      where: { userId: patientId, date: { gte: from, lt: dayAfter } },
+      select: { date: true, foodEntries: { select: { description: true, mealType: true, createdAt: true, ingredients: { select: { name: true }, orderBy: { sortOrder: "asc" } } } } },
+    });
+    const entries = days.flatMap((d) => d.foodEntries.map((e) => ({ description: e.description, mealType: e.mealType, createdAt: e.createdAt, day: d.date, ingredients: e.ingredients.map((i) => i.name) })));
+    return recentMeals(entries, checkInAt, tz, [...(snapshot?.records.allergies ?? []), ...(snapshot?.nutrition.foodAllergies ?? [])]);
   }
 
   /** The code-built booking-reason line of a check-in ("Check-in: …"). */
@@ -579,7 +594,7 @@ class EncounterService {
       : [];
     const sameDay = await this.sameDayAdvice(row.id).catch(() => [] as SameDayAdvice[]);
     const text = handout(state, protocol, { firstName: ctx.firstName, age: ctx.age, sex: ctx.sex }, ownData, sameDay);
-    return { text, bookingReason: bookingReason(protocol), state };
+    return { text, bookingReason: bookingReason(protocol), state, snapshot };
   }
 
   async close(patientId: string, id: string, route: EncounterRoute, bookingId?: string) {

@@ -11,6 +11,34 @@ export type RedFlag = { category: string; matched: string };
 
 const P = (category: string, ...res: RegExp[]) => res.map((re) => ({ category, re }));
 
+/*
+ * AIRWAY / FACE SWELLING (Dec 19 2026). Before, only "tongue|lips|face (is|are)
+ * swelling" and "throat|airway (is) closing|swelling|tight" matched, so "my
+ * lips are swollen", "my mouth is swollen", "swollen lips after dinner" and
+ * "my throat feels tight" went to the model unscreened. Now:
+ *  - a part, a few linking words, then a swelling word ("my lips feel really puffy", "my face and lips are swollen");
+ *  - a swelling word, then the part ("swollen lips", "swelling in my throat");
+ *  - throat / airway + tight / closing ("my throat feels tight", "throat is closing up");
+ *  - Italian (labbra / lingua / gola / bocca / viso gonfi…, "mi si chiude la gola", "gola stretta").
+ * The linking words are a closed list (no "and"), so "sore throat and tight
+ * hamstrings" or "my mouth hurts and my ankle is swollen" don't match. "Puffy"
+ * counts for lips / mouth / tongue only (a puffy face in the morning is not
+ * this). Eyes, ankles, legs, knees, glands are never parts here.
+ */
+const LINK = String.raw`(?:\s+(?:is|are|was|were|feels?|feeling|felt|seems?|looks?|getting|gets|got|has|have|had|been|keeps?|kept|went|all|really|very|so|super|quite|kind|of|a|bit|little|like|starting|started|to|become|becoming|now|suddenly|just|totally|completely|more|bigger))*`;
+const MOUTH = String.raw`(?:lips?|mouth|tongue)`;
+const PARTS = (p: string) => String.raw`${p}(?:\s*(?:,|and|&)\s*(?:my\s+|the\s+)?(?:lips?|mouth|tongue|throat|face))*`;
+const SWELLING = [
+  new RegExp(String.raw`\b${PARTS(String.raw`(?:lips?|mouth|tongue|throat)`)}${LINK}\s+(?:swollen|swelling|swelled|puffy|puffed)\b`, "i"),
+  new RegExp(String.raw`\b${PARTS("face")}${LINK}\s+(?:swollen|swelling|swelled)\b`, "i"),
+  new RegExp(String.raw`\b(?:swollen|swelling|swelled)\s+(?:(?:of|in|on|around)\s+)?(?:my\s+|the\s+|his\s+|her\s+)?(?:lips?|mouth|tongue|throat|face)\b`, "i"),
+  new RegExp(String.raw`\bpuff(?:y|ed\s+up)\s+(?:my\s+)?${MOUTH}\b`, "i"),
+  new RegExp(String.raw`\b(?:throat|airway)${LINK}\s+(?:tight|tightening|closing|closed|constricting|swelling|swollen)\b`, "i"),
+  /\b(labbra|labbro|lingua|gola|bocca|viso|faccia)(\s+(è|e'|mi|si|sento|sembra|molto|tutta|tutto|un\s+po'?))*\s+(gonfi[aeo]?|gonfiat[aeio]|gonfiando|stretta|chiusa)/i,
+  /\b(gonfi[aeo]?|gonfiat[aeio])\s+(\S+\s+){0,2}?(le\s+|la\s+|il\s+)?(labbra|labbro|lingua|gola|bocca|viso|faccia)\b/i,
+  /\bsi\s+(sta\s+)?chiude(ndo)?\s+la\s+gola\b/i,
+];
+
 const PATTERNS = [
   ...P(
     "cardiac",
@@ -23,8 +51,8 @@ const PATTERNS = [
     "breathing",
     /\b(can'?t|cannot|can not|hard to|struggling to|unable to)\s+breathe/i,
     /\bshort(ness)?\s+of\s+breath\b.*\b(severe|sudden|rest|worse)/i,
-    /\b(throat|airway)\s+(is\s+)?(closing|swelling|tight)/i,
-    /\b(tongue|lips?|face)\s+(is\s+|are\s+)?swelling/i,
+    // Airway swelling (Dec 19 2026): lips / mouth / tongue / throat / face in common phrasings — see SWELL_* below.
+    ...SWELLING,
     /\bnon\s+riesco\s+a\s+respirare/i
   ),
   ...P(
