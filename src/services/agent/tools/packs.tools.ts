@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { defineTool } from "./registry";
 import { PACK_KEYS, PACKS } from "./packs";
-import { PACK_RULES } from "../prompt/system";
+import { packRule } from "../prompt/system";
 
 /**
  * Mid-turn access to an area this turn did not load (agent/tools/packs.ts). The loop adds the pack's tools
@@ -18,7 +18,7 @@ export const loadTools = defineTool({
       result: {
         loaded: areas,
         tools: areas.flatMap((k) => PACKS[k].tools),
-        rules: areas.map((k) => PACK_RULES[k]).filter((r) => r.trim()).join("\n") || null,
+        rules: areas.map((k) => packRule(k)).filter((r) => r.trim()).join("\n") || null,
         note: "These tools are available now. Follow the rules above for them, then continue with the request.",
       },
     };

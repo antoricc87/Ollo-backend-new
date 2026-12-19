@@ -5,6 +5,15 @@ import { withTheirWords } from "./registry";
 import { getLLM } from "../llm/openai.client";
 import { randomUUID } from "crypto";
 import { cardFields, linkForPatient } from "../../nutrition/instacartLink";
+import { instacartEnabled } from "../../../utility/instacart/shoppingList";
+
+const GROCERY_BASE =
+  "Turn meals/recipes (a plan you generated, a recipe, or items the user lists) into a consolidated shopping list grouped by store section with quantities. Returns a card.";
+/** Read on every turn (registry.specs), so INSTACART_ENABLED applies without a restart of the prompt text. */
+export const groceryDescription = () =>
+  instacartEnabled()
+    ? `${GROCERY_BASE} It carries an Instacart link (a 'Shop on Instacart' button on the card). Use it for any shopping/grocery list AND whenever they want something shoppable: 'make me a shoppable list', 'order on Instacart', 'order the groceries', 'get me the ingredients delivered'. The link opens a cart they complete on Instacart themselves — nothing is ever ordered or paid by you.`
+    : `${GROCERY_BASE} There is NO Instacart / ordering / delivery link: if they ask to order or for a shoppable list, say plainly that ordering through Instacart isn't available yet and give this list.`;
 import { defineTool, subjectField } from "./registry";
 import { planInputFromCard, registerDraft } from "./mealplan.tools";
 import { findAllergen } from "../../../utils/allergens";
@@ -331,8 +340,9 @@ export const generateRecipe = defineTool({
 
 export const buildGroceryList = defineTool({
   name: "build_grocery_list",
-  description:
-    "Turn meals/recipes (a plan you generated, a recipe, or items the user lists) into a consolidated shopping list grouped by store section with quantities, WITH an Instacart link (a 'Shop on Instacart' button on the card). Use it for any shopping/grocery list AND whenever they want something shoppable: 'make me a shoppable list', 'order on Instacart', 'order the groceries', 'get me the ingredients delivered'. Returns a card. The link opens a cart they complete on Instacart themselves — nothing is ever ordered or paid by you.",
+  get description() {
+    return groceryDescription();
+  },
   schema: z.object({
     items: z.array(z.string()).min(1).max(120).describe("Ingredient lines with quantities, e.g. '150 g salmon fillet' — merge duplicates yourself if easy"),
     servingsMultiplier: z.number().min(0.5).max(6).default(1),
@@ -355,9 +365,19 @@ export const buildGroceryList = defineTool({
       },
       schemaName: "grocery_list",
     });
-    // Always with an Instacart link (user ruling, Dec 18 2026): food names + quantities only; a failure keeps the list and the card offers to try again.
-    const instacart = await linkForPatient(ctx.patientId, list.sections);
     const listId = randomUUID();
+    // Instacart off (INSTACART_ENABLED, Dec 19 2026): no call, no link, no button.
+    if (!instacartEnabled())
+      return {
+        result: {
+          itemCount: list.itemCount,
+          sections: list.sections.map((s) => `${s.section}: ${s.items.length}`),
+          instacart: { available: false, note: "There is no Instacart link. If they asked to order / for a shoppable list, say plainly that ordering through Instacart isn't available yet and that here is their shopping list. Never mention or promise a link, a cart or an order." },
+        },
+        cards: [{ type: "grocery_list", title: "Shopping list", data: { ...list, listId, instacart: false } }],
+      };
+    // On (user ruling, Dec 18 2026): always with a link — food names + quantities only; a failure keeps the list and the card offers to try again.
+    const instacart = await linkForPatient(ctx.patientId, list.sections);
     return {
       result: {
         itemCount: list.itemCount,
@@ -367,7 +387,7 @@ export const buildGroceryList = defineTool({
             ? { ready: true, note: "The card has a 'Shop on Instacart' button with their cart. If they asked for something shoppable / to order, lead with that: the Instacart cart is ready on the button. Never say an order was placed or paid — they review and check out on Instacart." }
             : { ready: false, note: "The Instacart link couldn't be made just now. Say the list is ready and they can tap 'Shop on Instacart' on the card to try again. Never say an order was placed." },
       },
-      cards: [{ type: "grocery_list", title: "Shopping list", data: { ...list, listId, ...cardFields(instacart) } }],
+      cards: [{ type: "grocery_list", title: "Shopping list", data: { ...list, listId, instacart: true, ...cardFields(instacart) } }],
     };
   },
 });

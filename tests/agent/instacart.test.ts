@@ -21,6 +21,8 @@ import type { AddressInfo } from "net";
 import { createShoppingLink, linkPayload, parseQuantity, toLineItems, instacartConfig } from "../../src/utility/instacart/shoppingList";
 import { buildGroceryList } from "../../src/services/agent/tools/generation.tools";
 import AgentRoutes from "../../src/services/agent/agent.routes";
+import { buildSystemPrompt, packRule } from "../../src/services/agent/prompt/system";
+import { withInstacartFlag } from "../../src/services/nutrition/instacartLink";
 
 const realFetch = global.fetch;
 const sections = [
@@ -32,6 +34,7 @@ let ic: jest.Mock;
 
 beforeEach(() => {
   jest.clearAllMocks();
+  process.env.INSTACART_ENABLED = "true";
   process.env.INSTACART_ENV = "development";
   process.env.INSTACART_API_KEY = "test-dev-key";
   delete process.env.INSTACART_LINKBACK_URL;
@@ -118,6 +121,7 @@ describe("build_grocery_list", () => {
     expect(card.type).toBe("grocery_list");
     expect(card.data.instacartUrl).toMatch(/^https:\/\/customers\.dev\.instacart\.tools\/.*retailer_key=safeway$/);
     expect(card.data.listId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(card.data.instacart).toBe(true);
     expect(out.result.instacart.ready).toBe(true);
     expect(out.result.instacart.note).toMatch(/Never say an order was placed/);
     expect(mockPrisma.instacartPreferences.findUnique).toHaveBeenCalledWith({ where: { patientId: "pat-1" }, select: { retailer_key: true } });
@@ -185,5 +189,62 @@ describe("POST /api/agent/grocery/:listId/instacart", () => {
     const r = await post(LIST_ID);
     expect(r.status).toBe(503);
     expect(await r.json()).toMatchObject({ message: "Instacart isn't available right now", result: { code: "rate" } });
+  });
+});
+
+describe("INSTACART_ENABLED off (Dec 19 2026)", () => {
+  const ctx: any = { patientId: "pat-1", threadId: "t-1", timeZone: "UTC", today: "2026-12-19", resolveSubject: async () => ({ id: "pat-1", name: "Ada", isSelf: true }) };
+  beforeEach(() => { delete process.env.INSTACART_ENABLED; });
+
+  it("the tool makes no Instacart call and the card carries no link", async () => {
+    mockJson.mockResolvedValueOnce({ sections, itemCount: 5 });
+    const out: any = await buildGroceryList.run(ctx, { items: ["1 banana"], servingsMultiplier: 1 } as any);
+    expect(ic).not.toHaveBeenCalled();
+    expect(mockPrisma.instacartPreferences.findUnique).not.toHaveBeenCalled();
+    const d = out.cards[0].data;
+    expect(d.instacart).toBe(false);
+    expect(d.instacartUrl).toBeUndefined();
+    expect(out.result.instacart).toMatchObject({ available: false });
+    expect(out.result.instacart.note).toMatch(/isn't available yet/);
+  });
+
+  it("the helper refuses without a request even with a key", async () => {
+    expect(await createShoppingLink(sections)).toEqual({ error: "unavailable" });
+    expect(ic).not.toHaveBeenCalled();
+  });
+
+  it("prompt and tool description offer no shoppable link; ordering = 'not available yet'", () => {
+    const rule = packRule("food");
+    expect(rule).not.toMatch(/Shop on Instacart|carries an Instacart link|\{\{INSTACART_RULE\}\}/);
+    expect(rule).toMatch(/ordering through Instacart \(or any delivery\) isn't available yet/);
+    expect(buildGroceryList.description).not.toMatch(/Shop on Instacart|shoppable list'/);
+    expect(buildGroceryList.description).toMatch(/isn't available yet/);
+    expect(buildSystemPrompt({ packs: ["food"], snapshotText: "" } as any)).not.toMatch(/\{\{INSTACART_RULE\}\}|Shop on Instacart/);
+    process.env.INSTACART_ENABLED = "true";
+    expect(packRule("food")).toMatch(/Shop on Instacart/);
+    expect(buildGroceryList.description).toMatch(/Shop on Instacart/);
+  });
+
+  it("stored cards follow the flag: a Dec 18 card with a link shows no button while off", () => {
+    const cards = [{ type: "grocery_list", data: { listId: LIST_ID, sections, instacartUrl: "https://x.test" } }, { type: "recipe", data: {} }];
+    expect((withInstacartFlag(cards) as any)[0].data.instacart).toBe(false);
+    expect((withInstacartFlag(cards) as any)[1]).toEqual({ type: "recipe", data: {} });
+    process.env.INSTACART_ENABLED = "1";
+    expect((withInstacartFlag(cards) as any)[0].data.instacart).toBe(true);
+    expect((withInstacartFlag([{ type: "grocery_list", data: { sections } }]) as any)[0].data.instacart).toBe(false); // no listId: never
+  });
+
+  it("the route is refused before anything is read or sent", async () => {
+    const app = express();
+    app.use(express.json());
+    new AgentRoutes(app).routesConfig();
+    const server = app.listen(0);
+    await new Promise((r) => server.once("listening", r));
+    const r = await realFetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/api/agent/grocery/${LIST_ID}/instacart`, { method: "POST", headers: { Authorization: "Bearer pat-1" } });
+    server.close();
+    expect(r.status).toBe(404);
+    expect(await r.json()).toMatchObject({ result: { code: "disabled" } });
+    expect(mockPrisma.agentMessage.findFirst).not.toHaveBeenCalled();
+    expect(ic).not.toHaveBeenCalled();
   });
 });

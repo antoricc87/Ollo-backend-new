@@ -14,6 +14,9 @@
  * Optional: INSTACART_LINKBACK_URL (an Ollo page; omitted when unset),
  * INSTACART_LINK_DAYS (link lifetime, days, default 7).
  *
+ * INSTACART_ENABLED (Dec 19 2026, default OFF): "true"/"1" turns the feature on.
+ * Off → no call is ever made (the account rejects every key, waiting on Instacart).
+ *
  * Result: `{url, expiresAt}` or `{error}` — auth (401/403, no key), invalid
  * (400/422), rate (429), unavailable (timeout, network, 5xx, not configured).
  * Never an error text in place of a link.
@@ -27,6 +30,8 @@ export type LineItem = { name: string; display_text: string; line_item_measureme
 export const TIMEOUT_MS = 8_000;
 export const MAX_ITEMS = 100;
 const HOSTS = { production: "https://connect.instacart.com", development: "https://connect.dev.instacart.tools" } as const;
+
+export const instacartEnabled = () => /^(true|1|yes|on)$/i.test((process.env.INSTACART_ENABLED ?? "").trim());
 
 export const instacartConfig = () => {
   const env = (process.env.INSTACART_ENV ?? "").trim().toLowerCase() === "production" ? "production" : "development";
@@ -107,7 +112,7 @@ export const createShoppingLink = async (
   opts: { retailerKey?: string | null; now?: Date; timeoutMs?: number } = {}
 ): Promise<InstacartResult> => {
   const cfg = instacartConfig();
-  if (!cfg.key) return { error: "unavailable" };
+  if (!instacartEnabled() || !cfg.key) return { error: "unavailable" };
   const items = toLineItems(sections);
   if (!items.length) return { error: "invalid" };
   const t0 = Date.now();

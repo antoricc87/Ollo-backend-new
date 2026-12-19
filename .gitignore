@@ -19,3 +19,4 @@ eval-results/
 
 # real lab reports used for local extraction evals (PHI — never commit)
 docs/lab-samples/
+!.env.example

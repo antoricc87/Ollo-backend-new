@@ -8,7 +8,19 @@
  * that card, so reopening the chat shows the same button.
  */
 import prisma from "../../utility/prismaClient";
-import { createShoppingLink, type GrocerySectionInput, type InstacartResult } from "../../utility/instacart/shoppingList";
+import { createShoppingLink, instacartEnabled, type GrocerySectionInput, type InstacartResult } from "../../utility/instacart/shoppingList";
+
+/**
+ * The app shows "Shop on Instacart" only when a grocery_list card says
+ * `instacart: true` (Dec 19 2026). Stamped when the card is made AND on every
+ * thread read, so stored cards follow INSTACART_ENABLED both ways (a card from
+ * Dec 18 with an instacartUrl shows no button while it is off).
+ */
+export const withInstacartFlag = <T>(cards: T): T => {
+  if (!Array.isArray(cards)) return cards;
+  const on = instacartEnabled();
+  return cards.map((c: any) => (c?.type === "grocery_list" && c.data && typeof c.data === "object" ? { ...c, data: { ...c.data, instacart: on && typeof c.data.listId === "string" } } : c)) as T;
+};
 
 /** The fields the card carries (`data`). */
 export const cardFields = (r: InstacartResult) =>

@@ -18,6 +18,7 @@ import { WatchWorkoutSummary } from "../../workouts/domain/workout.schema";
 import encounterService from "../../encounter/model/encounter.model";
 import { DICTATION_HINTS, voiceThread, voiceTurn } from "../voice";
 import { parseAnswering } from "../tools/registry";
+import { withInstacartFlag } from "../../nutrition/instacartLink";
 
 const MAX_MESSAGE_CHARS = 4000;
 
@@ -87,7 +88,8 @@ class AgentHandler {
       // `answering`: a turn is still running on this thread (its reply is not saved yet).
       // `checkin`: the thread's check-in, so reopening a conversation restores check-in mode.
       const checkin = await encounterService.threadView(id, threadId).catch(() => null);
-      return response.status(200).json(Util.success({ ...thread, answering: liveTurns.isAnswering(id, threadId), checkin }, "Thread"));
+      const messages = Array.isArray((thread as any).messages) ? (thread as any).messages.map((m: any) => (m?.cards ? { ...m, cards: withInstacartFlag(m.cards) } : m)) : (thread as any).messages;
+      return response.status(200).json(Util.success({ ...thread, messages, answering: liveTurns.isAnswering(id, threadId), checkin }, "Thread"));
     } catch (error) {
       console.error("agent getThread", error);
       return response.status(400).json(Util.error({}, "Error fetching thread"));

@@ -2,6 +2,7 @@ import { verifyToken } from "../../utils/auth_token";
 import agentApi from "./controller/agent.controller";
 import Util from "../../utils/response";
 import { refreshCardLink } from "../nutrition/instacartLink";
+import { instacartEnabled } from "../../utility/instacart/shoppingList";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -30,6 +31,8 @@ export default class Routes {
     this.app.post("/api/agent/chat", verifyToken, agentApi.chat);
     // "Shop on Instacart" (Dec 18 2026): a link for one of the caller's own grocery_list cards — rebuilt from the stored card, never from client items.
     this.app.post("/api/agent/grocery/:listId/instacart", verifyToken, async (req: any, res: any) => {
+      // Off (INSTACART_ENABLED unset, Dec 19 2026): refused before anything is read or sent.
+      if (!instacartEnabled()) return res.status(404).json(Util.error({ code: "disabled" }, "Instacart isn't available"));
       const listId = String(req.params.listId ?? "");
       if (!UUID.test(listId)) return res.status(400).json(Util.error({}, "Invalid list"));
       try {
