@@ -10,6 +10,12 @@ const PATIENT_TOKEN_TTL = "30d";
 /** A token older than this gets replaced on the next authenticated request. */
 const REFRESH_AFTER_SECONDS = 7 * 24 * 3600;
 
+/** What every patient token carries: the id and the account's tokenVersion (`tv`). */
+const tokenPayload = (id: string, tokenVersion: number | null | undefined) => ({
+  user: { id },
+  tv: tokenVersion ?? 0,
+});
+
 const signJWT = async (data: any) => {
   const token = jwt.sign(data, process.env.JWT_SECRET || "", {
     expiresIn: PATIENT_TOKEN_TTL,
@@ -81,6 +87,15 @@ const verifyToken = (req: any, res: Response, next: NextFunction) => {
         }
         req.user = decoded.user;
         (async () => {
+          // Revocation (Dec 22 2026): a password reset bumps Patient.tokenVersion;
+          // tokens carry it as `tv` (older tokens without it count as 0).
+          const current = await prisma.patient.findUnique({
+            where: { id: decoded.user.id },
+            select: { tokenVersion: true },
+          });
+          if (!current || (Number(decoded.tv) || 0) !== current.tokenVersion) {
+            return res.status(401).json({ message: "Unauthorized! Session ended — sign in again" });
+          }
           const ok = await enforceOwnership(req, decoded.user.id);
           if (!ok) return res.status(403).json({ message: "Forbidden! That record is not yours" });
           // Refresh on use: hand back a fresh token once the current one is
@@ -89,7 +104,7 @@ const verifyToken = (req: any, res: Response, next: NextFunction) => {
           const issuedAt = typeof decoded.iat === "number" ? decoded.iat : 0;
           if (issuedAt && Date.now() / 1000 - issuedAt > REFRESH_AFTER_SECONDS) {
             try {
-              const fresh = await signJWT({ user: { id: decoded.user.id } });
+              const fresh = await signJWT(tokenPayload(decoded.user.id, current.tokenVersion));
               res.setHeader("x-refreshed-token", fresh);
               res.setHeader("Access-Control-Expose-Headers", "x-refreshed-token");
               void updateUserToken(decoded.user.id, fresh).catch(() => undefined);
@@ -147,4 +162,4 @@ const updateUserToken = async (patientId: string, token: any) => {
 };
 // Patient is the ONLY identity this backend authenticates (physician/admin
 // tokens removed 2026-08-29 — a clinician is a directory record, not a login).
-export { signJWT, verifyToken, getUserToken, updateUserToken };
+export { signJWT, tokenPayload, verifyToken, getUserToken, updateUserToken };

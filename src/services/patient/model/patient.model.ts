@@ -1,3 +1,4 @@
+import { randomBytes } from "crypto";
 import prisma from "../../../utility/prismaClient";
 import { buildLabReportSummary } from "../../lab_extraction/reportSummary";
 import { Prisma } from "@prisma/client";
@@ -10,6 +11,7 @@ import {
 import {
   getUserToken,
   signJWT,
+  tokenPayload,
   updateUserToken,
 } from "../../../utils/auth_token";
 import bcrypt from "bcryptjs";
@@ -195,7 +197,7 @@ export const createPatientMobile = async (patientData: any) => {
     }
 
     // Generate JWT token
-    const token = await signJWT({ user: { id: patient.id } });
+    const token = await signJWT(tokenPayload(patient.id, patient.tokenVersion));
 
     // Update token in the database
     await updateUserToken(patient.id, token);
@@ -445,30 +447,31 @@ export const checkExistingPatient = async (email: string) => {
 };
 
 //patient login
+// Same answer for an unknown email, a wrong password and an account without a
+// password (Apple sign-in), so sign-in can't be used to find out who has an account.
+export const LOGIN_FAILED = "Email or password is incorrect";
+// Hash of a random string, compared against when there's no account so the
+// reply takes about as long either way. Built once, on first use.
+let noAccountHash: Promise<string> | null = null;
+const dummyHash = () =>
+  (noAccountHash ??= bcrypt.hash(randomBytes(16).toString("hex"), 10));
 export const patientLogin = async (email: string, password: string) => {
+  const patient = await checkExistingPatient(email);
+  const matchingPassword = await bcrypt.compare(
+    String(password ?? ""),
+    patient?.password || (await dummyHash())
+  );
+  if (!patient || !patient.password || !matchingPassword) {
+    throw new Error(LOGIN_FAILED);
+  }
   try {
-    const patient = await checkExistingPatient(email);
-    if (!patient) {
-      console.log("Account not found");
-      throw new Error("There is no account with this email");
-    }
-    const matchingPassword = await bcrypt.compare(
-      password,
-      patient.password || ""
-    );
-    if (!matchingPassword) {
-      console.log("Wrong password");
-      throw new Error("Incorrect password");
-    }
-    const payload = { user: { id: patient.id } };
-    const token = await signJWT(payload);
+    const token = await signJWT(tokenPayload(patient.id, patient.tokenVersion));
     await updateUserToken(patient.id, token);
     const patientDetails = await getPatientById(patient.id);
-    const patientData = { ...patientDetails, token: token };
-    return patientData;
+    return { ...patientDetails, token: token };
   } catch (error: any) {
     console.log("Something went wrong logging the user in");
-    throw new Error(error.message);
+    throw new Error("Could not sign in. Try again.");
   }
 };
 //update patient password

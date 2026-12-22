@@ -1,37 +1,11 @@
-import nodemailer from "nodemailer";
-import dotenv from "dotenv";
+import { sendMail } from "./mailer";
 
-dotenv.config();
-
-const sendEmail = async (
-  to: string,
-  subject: string,
-  html: string,
-  text?: string
-) => {
-  const transporter = nodemailer.createTransport({
-    host: process.env.AWS_SES_HOST,
-    port: Number(process.env.AWS_SES_PORT),
-    secure: process.env.AWS_SES_PORT === "465",
-    auth: {
-      user: process.env.AWS_SES_USER,
-      pass: process.env.AWS_SES_PASS,
-    },
-  });
-
-  const mailOptions = {
-    from: '"Ollo Health" <info@ollo-health.com>',
-    to,
-    subject,
-    html,
-    text,
-  };
-
+/** Legacy entry point (waitlist, bookings): now goes through the one mailer (src/utils/mailer.ts). Never throws. */
+const sendEmail = async (to: string, subject: string, html: string, text?: string) => {
   try {
-    await transporter.sendMail(mailOptions);
-    console.log("Email sent successfully");
-  } catch (error) {
-    console.error("Error sending email:", error);
+    await sendMail({ to, subject, html, text });
+  } catch {
+    // already logged by the mailer (masked)
   }
 };
 

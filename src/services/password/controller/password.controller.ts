@@ -1,66 +1,54 @@
-import sendEmail from "../../../utils/emailService";
+import type { Request, Response } from "express";
 import Util from "../../../utils/response";
-import PasswordService from "../model/password.model";
+import PasswordService, { FORGOT_MESSAGE, normaliseEmail } from "../model/password.model";
+import { MemoryRateLimit } from "../../../utils/memoryRateLimit";
+
+/**
+ * Rate limits for the two public reset routes — IN MEMORY, single instance
+ * only (see MemoryRateLimit). Keyed by IP and by the submitted email, whether
+ * or not an account uses it, so a 429 says nothing about accounts.
+ */
+const WINDOW_MS = 15 * 60_000;
+export const limits = {
+  forgotIp: new MemoryRateLimit(10, WINDOW_MS),
+  forgotEmail: new MemoryRateLimit(3, WINDOW_MS),
+  resetIp: new MemoryRateLimit(20, WINDOW_MS),
+  resetEmail: new MemoryRateLimit(10, WINDOW_MS),
+};
+const TOO_MANY = "Too many tries. Wait a few minutes and try again.";
+
+const tooMany = (res: Response) => res.status(429).json(Util.error({ code: "rate_limited" }, TOO_MANY));
+
 class PasswordHandler {
-  async createLink(request, response) {
+  /** POST /api/password/forgot {email} — always 200 with the same message. */
+  async forgot(req: Request, res: Response) {
+    const email = normaliseEmail(req.body?.email);
+    const ipOk = limits.forgotIp.hit(`ip:${req.ip}`);
+    const emailOk = limits.forgotEmail.hit(`email:${email}`);
+    if (!ipOk || !emailOk) return tooMany(res);
     try {
-      const { email } = request.body;
-
-      const otpData = await PasswordService.createLink(email);
-
-      const link = `http://ollo-health.com/resetpassword?email=${otpData.email}&otp=${otpData.otp}`;
-
-      const subject = "Ollo - Reset Password Link";
-      const body = `<h1>Reset your Ollo App Password</h1>
-             <p>You’ve received this email because you (or someone pretending to be you) requested a password reset.</p>
-             <p>Please ignore this message if you do not wish to reset your password.</p>
-             <div>Click the link to <a target="_blank" href="${link}">Reset Password</a></div>
-        `;
-      const emailRS = await sendEmail(email, subject, body);
-
-      return response
-        .status(200)
-        .json(Util.success({}, "Link successfully generated"));
-    } catch (error) {
-      console.error(error);
-      return response
-        .status(400)
-        .json(
-          Util.error({ error }, "Something went wrong generating the link")
-        );
+      await PasswordService.requestCode(email);
+    } catch (e) {
+      console.error("password.forgot failed:", (e as Error)?.message ?? "error");
     }
+    return res.status(200).json(Util.success({}, FORGOT_MESSAGE));
   }
 
-  async showResetPasswordForm(request, response) {
+  /** POST /api/password/reset {email, code, password} */
+  async reset(req: Request, res: Response) {
+    const email = normaliseEmail(req.body?.email);
+    const ipOk = limits.resetIp.hit(`ip:${req.ip}`);
+    const emailOk = limits.resetEmail.hit(`email:${email}`);
+    if (!ipOk || !emailOk) return tooMany(res);
     try {
-      const { email, otp } = request.query;
-
-      const resetForm = await PasswordService.showResetPasswordForm(email, otp);
-
-      return response.render("reset_password", resetForm);
-    } catch (error) {
-      console.error(error);
-      return response.status(400).json(Util.error({ error }, "Error"));
+      const out = await PasswordService.resetWithCode(email, req.body?.code, req.body?.password);
+      if (!out.ok) return res.status(400).json(Util.error({ code: out.reason }, out.message));
+      return res.status(200).json(Util.success({}, "Password updated. Sign in with your new password."));
+    } catch (e) {
+      console.error("password.reset failed:", (e as Error)?.message ?? "error");
+      return res.status(500).json(Util.error({}, "Could not update the password. Try again."));
     }
   }
-
-  async updatePassword(request, response) {
-    try {
-      const { email, otp, password } = request.body;
-
-      await PasswordService.updatePassword(email, otp, password);
-
-      return response
-        .status(200)
-        .json(Util.success({}, "Password updated successfully"));
-    } catch (error) {
-      console.error(error);
-      return response
-        .status(400)
-        .json(Util.error({ error }, "Error updating the password"));
-    }
-  }
-
 }
 
 export default new PasswordHandler();

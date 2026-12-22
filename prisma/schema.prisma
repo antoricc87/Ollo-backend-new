@@ -120,7 +120,13 @@ model ResetPassword {
   patientId String
   patient   Patient  @relation(fields: [patientId], references: [id], onDelete: Cascade)
   email     String
-  otp       String
+  /// Legacy plaintext OTP (old link flow). New rows leave it null — only codeHash is stored.
+  otp       String?
+  /// HMAC-SHA256 of the 6-digit code (password.model.ts hashCode); never the code itself.
+  codeHash  String?
+  /// Wrong guesses so far; the code is dead at 5.
+  attempts  Int      @default(0)
+  createdAt DateTime @default(now())
   expiresAt DateTime
   used      Boolean
 }
@@ -136,6 +142,9 @@ model Patient {
   profilePicture       String?               @default("https://upload.wikimedia.org/wikipedia/commons/2/2c/Default_pfp.svg")
   summary              Json?
   password             String?
+  /// Bumped on password reset; tokens carry it as `tv` and verifyToken rejects a mismatch (revokes every session).
+  tokenVersion         Int                   @default(0)
+  passwordChangedAt    DateTime?
   email                String                @unique
   patientSummary       PatientSummary?
   onBoardingComplete   Boolean               @default(false)
