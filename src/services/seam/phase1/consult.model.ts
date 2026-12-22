@@ -103,6 +103,34 @@ const statusData = (c: { id: string; status: ConsultStatus; visitExternalId: str
   visitExternalId: c.visitExternalId,
 });
 
+/**
+ * Unread for the CLAIMER (Dec 22 2026): PATIENT messages with readAt null (readAt is set when the
+ * claimer's thread is fetched with markRead — seam #12). SYSTEM lines and the doctor's own never count.
+ * Rows not claimed by the caller get nulls (no counts for other doctors' consults).
+ */
+export type UnreadInfo = { unread: number | null; unreadAnswers: number | null; lastPatientMessageAt: string | null };
+type Count = { consultId: string; _count: { _all: number } };
+type Last = { consultId: string; _max: { createdAt: Date | null } };
+export const combineUnread = (claimedIds: string[], unread: Count[], answers: Count[], last: Last[]): Map<string, UnreadInfo> => {
+  const u = new Map(unread.map((r) => [r.consultId, r._count._all]));
+  const a = new Map(answers.map((r) => [r.consultId, r._count._all]));
+  const l = new Map(last.map((r) => [r.consultId, r._max.createdAt]));
+  return new Map(claimedIds.map((id) => [id, { unread: u.get(id) ?? 0, unreadAnswers: a.get(id) ?? 0, lastPatientMessageAt: l.get(id)?.toISOString() ?? null }]));
+};
+
+const unreadFor = async (callerId: string, rows: { id: string; claimedById: string | null }[]) => {
+  const ids = rows.filter((r) => r.claimedById === callerId).map((r) => r.id);
+  if (!ids.length) return new Map<string, UnreadInfo>();
+  const base = { consultId: { in: ids }, senderType: "PATIENT" as const };
+  const [unread, answers, last] = await Promise.all([
+    prisma.consultMessage.groupBy({ by: ["consultId"], where: { ...base, readAt: null }, _count: { _all: true } }),
+    prisma.consultMessage.groupBy({ by: ["consultId"], where: { ...base, readAt: null, replyTo: { not: null } }, _count: { _all: true } }),
+    prisma.consultMessage.groupBy({ by: ["consultId"], where: base, _max: { createdAt: true } }),
+  ]);
+  return combineUnread(ids, unread as Count[], answers as Count[], last as Last[]);
+};
+const NO_UNREAD: UnreadInfo = { unread: null, unreadAnswers: null, lastPatientMessageAt: null };
+
 /* ------------------------------- clinician side ------------------------------ */
 
 export class ConsultService {
@@ -114,13 +142,16 @@ export class ConsultService {
       take: 200,
       include: consultInclude,
     });
-    return rows.map((r) => toSeamConsult(r as ConsultRow));
+    const unread = await unreadFor(caller.id, rows);
+    return rows.map((r) => ({ ...toSeamConsult(r as ConsultRow), ...(unread.get(r.id) ?? NO_UNREAD) }));
   }
 
   /** #8 — same visibility, else null (404). */
   static async get(caller: Caller, id: string) {
     const row = await prisma.consultRequest.findFirst({ where: { id, ...visibleTo(caller) }, include: consultInclude });
-    return row ? toSeamConsult(row as ConsultRow) : null;
+    if (!row) return null;
+    const unread = await unreadFor(caller.id, [row]);
+    return { ...toSeamConsult(row as ConsultRow), ...(unread.get(row.id) ?? NO_UNREAD) };
   }
 
   /**

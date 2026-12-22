@@ -2387,3 +2387,5 @@ Replaces the emailed link to `ollo-health.com/resetpassword` (a page that never 
 - Sign-in failure is one message for unknown email / wrong password / no password: `LOGIN_FAILED` "Email or password is incorrect" (bcrypt against a dummy hash when there's no account).
 - **Mailer** `src/utils/mailer.ts`: SES (SMTP) when `AWS_SES_HOST/PORT/USER/PASS` are set, sender `AWS_SES_FROM`; else a dev transport that sends nothing. Logs only "mail sent to <masked>, <subject>"; `devNote` (the code) printed only when `NODE_ENV=development`. `utils/emailService.ts` (waitlist, bookings) now goes through it. Tests swap with `setMailTransport`.
 - Tests `tests/password/passwordReset.test.ts`.
+
+- Dec 22 2026 unread: seam #7/#8 (`ConsultService.list/get`) add `unread`, `unreadAnswers`, `lastPatientMessageAt` for consults claimed by the caller (PATIENT messages with readAt null; 3 groupBy queries); null for other rows. Test `tests/seam/seam.consultUnread.test.ts`.
